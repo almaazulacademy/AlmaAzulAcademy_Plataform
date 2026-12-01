@@ -56,11 +56,12 @@ export default async function AdminDashboardPage() {
     // A fila de revisão é informação secundária: se a migration de
     // confiabilidade ainda não estiver aplicada neste ambiente, o dashboard
     // continua abrindo normalmente com a lista vazia.
-    const paymentAlerts = await listPaymentAlerts(context.profile.userId).catch(() => []);
+    // Falha de leitura nunca pode parecer "sem alertas". Só a migration ausente esconde a área.
+    const paymentAlerts = await listPaymentAlerts(context.profile.userId).catch(() => null);
     const review: PaymentReviewReport = await getPaymentsNeedingReview(context.profile.userId).catch(() => ({
       items: [], orphanWebhooks: [], webhookFailures: 0, generatedAt: null,
     }));
-    const pendingReview = metrics.paymentReview.needsReview
+    const pendingReview = (paymentAlerts?.length ?? 0) + metrics.paymentReview.needsReview
       + metrics.paymentReview.approvedNoCapacity
       + metrics.paymentReview.webhookFailures;
 
@@ -74,6 +75,7 @@ export default async function AdminDashboardPage() {
         />
         <BaseDashboardTabs bases={bases} current={null} />
 
+        <PaymentAlertsPanel alerts={paymentAlerts ?? []} unavailable={paymentAlerts === null} canResolve={context.profile.role === "ADMIN"} />
         <section className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Indicadores do painel">
           <article className="rounded-3xl bg-ink p-6 text-white sm:col-span-2">
             <div className="flex items-start justify-between gap-4">
@@ -148,7 +150,6 @@ export default async function AdminDashboardPage() {
 
         <BaseComparison rows={comparison} />
 
-        <PaymentAlertsPanel alerts={paymentAlerts} canResolve={context.profile.role === "ADMIN"} />
         <PaymentReviewPanel report={review} />
       </div>
     );

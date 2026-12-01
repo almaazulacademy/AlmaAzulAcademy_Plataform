@@ -20,10 +20,18 @@ const ALERTS: Record<string, { label: string; detail: string }> = {
 };
 
 /** Pagamentos que só uma pessoa pode decidir. Resolver registra a conferência; não mexe em reserva nem pagamento. */
-export function PaymentAlertsPanel({ alerts, canResolve }: { alerts: PaymentAlert[]; canResolve: boolean }) {
+export function PaymentAlertsPanel({ alerts, unavailable, canResolve }: { alerts: PaymentAlert[]; unavailable: boolean; canResolve: boolean }) {
   const router = useRouter();
   const { notify } = useToast();
   const [target, setTarget] = useState<PaymentAlert | null>(null);
+  if (unavailable) {
+    return (
+      <section className="mt-8 rounded-3xl border border-amber-300 bg-amber-50 p-5" role="alert" aria-label="Alertas de pagamento">
+        <h2 className="text-sm font-semibold text-amber-950">Não foi possível ler os alertas de pagamento</h2>
+        <p className="mt-1 text-sm leading-6 text-amber-900/80">Isto não significa que não há alertas. Recarregue a página; se continuar, confira em Suas vendas no app da InfinitePay.</p>
+      </section>
+    );
+  }
   if (!alerts.length) return null;
 
   const resolve = async (note: string) => {
@@ -36,14 +44,14 @@ export function PaymentAlertsPanel({ alerts, canResolve }: { alerts: PaymentAler
   };
 
   return (
-    <section className="mt-10" aria-label="Alertas de pagamento">
-      <h2 className="text-lg font-semibold tracking-[-0.02em] text-ink">Alertas de pagamento</h2>
+    <section className="mt-8 rounded-3xl border border-red-200 bg-red-50/50 p-5 sm:p-6" aria-label="Alertas de pagamento">
+      <h2 className="text-lg font-semibold tracking-[-0.02em] text-ink">Alertas de pagamento ({alerts.length})</h2>
       <p className="mt-1 text-sm text-ink/55">Conferência manual no app da InfinitePay. Nenhum some sozinho.</p>
       <ul className="mt-5 space-y-3">
         {alerts.map((item) => (
           <li key={item.id} className="rounded-2xl border border-red-200 bg-white p-5">
-            <div className="flex flex-wrap items-start justify-between gap-3">
-              <div className="min-w-0 flex-1">
+            <div className="flex flex-col items-start gap-4 sm:flex-row sm:justify-between">
+              <div className="min-w-0 sm:flex-1">
                 <Link href={`/admin/reservas/${item.reservationId}`} className="font-mono text-sm font-semibold text-ink underline-offset-4 hover:underline">{item.publicCode}</Link>
                 <p className="mt-1 text-sm font-semibold text-red-800">{ALERTS[item.alert]?.label ?? item.alert}</p>
                 <p className="mt-1 text-sm leading-6 text-ink/60">{ALERTS[item.alert]?.detail}</p>

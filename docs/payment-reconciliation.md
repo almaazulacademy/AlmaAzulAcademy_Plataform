@@ -26,3 +26,18 @@
 ## Aplicação (com autorização)
 
 `payment_references_preflight.sql` → migration em `begin;` + `set local lock_timeout = '5s';` … `commit;` → `payment_references_postcheck.sql` → merge. A migration sozinha é inerte. Rollback remove as funções e guarda a tabela.
+
+## Integração com o PR de idempotência (#78)
+
+Ordem: migration e merge do #78, depois este. Ao atualizar esta branch, `git merge origin/main` (sem reescrever histórico).
+
+| Área | #78 | Este | Conflito |
+| --- | --- | --- | --- |
+| Pré-reserva e link | `api/reservations/route.ts`, `checkout.ts`, formulário | não toca | nenhum |
+| Webhook e retorno | não toca | webhook, confirmação | nenhum |
+| Fila | só chama `drainReconciliationOpportunistically` | muda por dentro, mesma assinatura | nenhum |
+| Banco | `202612020001`, `reservation_checkout_attempts` | `202612030001`, `payment_references` | nenhum objeto em comum |
+| `CHANGELOG.md` | topo | topo | textual: manter as duas entradas |
+| Travas | chave → reserva → tentativa | reserva → par | mesma ordem; nenhum ciclo |
+
+As assinaturas "outras funções" dos preflights mudam quando o outro é aplicado: repetir o preflight na hora. A documentação do #78 diz que a InfinitePay não tem idempotência; a oficial diz que requisição idêntica *pode* devolver o mesmo link. Ajustar ao integrar.

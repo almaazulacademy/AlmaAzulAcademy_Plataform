@@ -415,7 +415,8 @@ async function verifyAndConfirm(
     requestId, source, step: verified.paid ? "PAYMENT_APPROVED" : "PAYMENT_NOT_APPROVED",
     outcome: "OK", orderId: notification.orderId, providerReference: invoiceSlug,
     providerEventId: notification.transactionId, durationMs, stage: "payment_check",
-    payload: verified.paid ? { charged_amount_cents: verified.chargedAmountCents } : {},
+    // O que o gateway respondeu, para investigar depois o que não conciliou.
+    payload: verified.paid ? { charged_amount_cents: verified.chargedAmountCents } : { inconclusive: Boolean(verified.inconclusive), gateway: sanitizePaymentPayload(verified.raw) },
   }, admin);
 
   if (!verified.paid) {

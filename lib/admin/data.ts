@@ -671,6 +671,8 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
 
 export async function listPaymentAlerts(actorUserId: string): Promise<PaymentAlert[]> {
   const result = await adminClient().rpc("admin_list_payment_alerts", { p_actor_id: actorUserId });
+  // Antes da migration não há alerta para mostrar.
+  if (result.error?.code === "PGRST202") return [];
   if (result.error) throw new Error(result.error.message);
   return asRows(result.data).map((item) => ({
     id: asString(item.id), alert: asString(item.alert), alertAt: nullableString(item.alertAt),

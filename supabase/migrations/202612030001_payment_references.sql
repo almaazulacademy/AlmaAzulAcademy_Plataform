@@ -85,6 +85,12 @@ returns table (
 language plpgsql security definer set search_path = public as $$
 #variable_conflict use_column
 begin
+  -- Par cujo último resultado não chegou a ser gravado (banco fora do ar, função
+  -- interrompida): sem isto ele pararia no teto em silêncio.
+  update public.payment_references p
+  set state = 'EXHAUSTED', alert = 'UNRESOLVED', alert_at = now()
+  where p.state = 'PENDING' and p.attempts >= 12 and p.next_check_at <= now();
+
   return query
   with due as (
     select p.id

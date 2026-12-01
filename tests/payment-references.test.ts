@@ -287,3 +287,63 @@ test("relatório de extrato: só leitura, sem dado pessoal, sem afirmar pagament
   assert.ok(result.length > 0);
   assert.ok(result.every((item) => /^(Paga e cancelada|Mais de uma|Transação conhecida|Confirmada à mão|Expirada)/.test(item.conferir)));
 });
+
+test("painel: falha de leitura não parece 'sem alertas', nada afirma 'não pago', e resolver é só de ADMIN", () => {
+  const page = source("app/admin/page.tsx");
+  assert.match(page, /listPaymentAlerts\(context\.profile\.userId\)\.catch\(\(\) => null\)/);
+  assert.match(page, /unavailable=\{paymentAlerts === null\} canResolve=\{context\.profile\.role === "ADMIN"\}/);
+  for (const path of ["components/admin/status-badge.tsx", "app/admin/reservas/page.tsx"]) assert.doesNotMatch(source(path), /["> ]Não pago["<]/, path);
+  assert.match(source("app/admin/reservas/[reservationId]/page.tsx"), /Isso não prova que o cliente não pagou/);
+  const route = source("app/api/admin/payments/alerts/[alertId]/resolve/route.ts");
+  const order = ["isSameOriginRequest(request)", "await authorizeAdminApi()", 'role !== "ADMIN"', "isUuid(alertId)", "admin_resolve_payment_alert"].map((item) => route.indexOf(item));
+  assert.deepEqual([...order].sort((a, b) => a - b), order);
+  assert.ok(order.every((item) => item > 0));
+  assert.doesNotMatch(route, /confirm_reservation|cancel_reservation|from\("/);
+});
+
+test("trilha: consulta inconclusiva guarda o que o gateway respondeu, sem dado sensível", async () => {
+  const a = await booking();
+  await notice(a.id, "Z1");
+  const log = await fx.one(`select payload from public.payment_webhook_log where order_id::text = $1 and step = 'PAYMENT_NOT_APPROVED' order by received_at desc limit 1`, [a.id]);
+  assert.deepEqual([log.payload.inconclusive, log.payload.gateway.paid, log.payload.gateway.success], [true, false, false]);
+  assert.doesNotMatch(JSON.stringify(log.payload), /handle"\s*:\s*"teste|@|cpf"/i);
+});
+
+test("resultado que nunca foi gravado: para em 12, com alerta, e não em silêncio", async () => {
+  const a = await booking();
+  const id = await fx.call(`public.record_payment_reference($1::uuid, 'ST1', 'S-ST1', 'WEBHOOK')`, [a.id]);
+  for (let round = 0; round < 12; round += 1) {
+    await due(a.id);
+    assert.equal((await fx.rows(`select * from public.claim_payment_references(25)`)).filter((item) => item.reference_id === id).length, 1);
+  }
+  await due(a.id);
+  assert.equal((await fx.rows(`select * from public.claim_payment_references(25)`)).filter((item) => item.reference_id === id).length, 0);
+  assert.deepEqual([(await refs(a.id))[0].state, (await refs(a.id))[0].alert], ["EXHAUSTED", "UNRESOLVED"]);
+});
+
+test("concessão: quem já foi entregue não é entregue de novo antes de 5 minutos", async () => {
+  const a = await booking();
+  const id = await fx.call(`public.record_payment_reference($1::uuid, 'CL1', 'S-CL1', 'WEBHOOK')`, [a.id]);
+  await due(a.id);
+  const mine = async () => (await fx.rows(`select * from public.claim_payment_references(25)`)).filter((item) => item.reference_id === id).length;
+  assert.deepEqual([await mine(), await mine()], [1, 0]);
+});
+
+test("histórico anterior à migration: reabrir o retorno não gera consulta nem alerta; outra transação alerta", async () => {
+  const a = await booking(); approve(a.id, "HI1"); approve(a.id, "HI2");
+  await fx.call(`public.confirm_reservation_payment($1::uuid, 'INFINITEPAY', 'HI1', 7000, '', '{}'::jsonb)`, [a.id]);
+  await notice(a.id, "HI1", { source: "RETURN_PAGE" });
+  assert.deepEqual([(await refs(a.id))[0].state, asked.length], ["APPROVED", 0]);
+  await fx.rows(`delete from public.payment_references where reservation_id = $1::uuid`, [a.id]);
+  await notice(a.id, "HI2"); await due(a.id); await reconcilePendingPayments(3, ports);
+  assert.equal((await refs(a.id))[0].alert, "DUPLICATE_PAYMENT");
+});
+
+test("resultado aprovado não é rebaixado por nenhum outro, em qualquer ordem", async () => {
+  const a = await booking();
+  const id = await fx.call(`public.record_payment_reference($1::uuid, 'OK1', 'S-OK1', 'WEBHOOK')`, [a.id]);
+  await fx.call(`public.settle_payment_reference($1::uuid, 'APPROVED', 7000)`, [id]);
+  const before = (await refs(a.id))[0];
+  for (const verdict of ["MISMATCH", "INCONCLUSIVE", "ERROR", "APPROVED"]) await fx.call(`public.settle_payment_reference($1::uuid, $2, null)`, [id, verdict]);
+  assert.deepEqual((await refs(a.id))[0], before);
+});

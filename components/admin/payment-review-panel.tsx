@@ -23,7 +23,7 @@ const REASONS: Record<PaymentReviewReason, { label: string; detail: string; seve
   },
   PAID_NOT_CONFIRMED: {
     label: "Pago e não confirmado",
-    detail: "Há evidência de pagamento fora da retenção. Use Verificar pagamento na reserva.",
+    detail: "Há evidência de pagamento fora da retenção. Use Verificar pagamento na reserva e, se não houver certeza, Suas vendas no app da InfinitePay.",
     severity: "critical",
   },
   AMOUNT_MISMATCH: {
@@ -33,7 +33,7 @@ const REASONS: Record<PaymentReviewReason, { label: string; detail: string; seve
   },
   HOLD_EXHAUSTED: {
     label: "Janela de segurança esgotada",
-    detail: "A vaga foi liberada sem resposta definitiva do gateway. Confirme o estado real do pagamento.",
+    detail: "A vaga foi liberada sem resposta definitiva. Procure o pedido em Suas vendas no app da InfinitePay.",
     severity: "warning",
   },
   RECONCILIATION_FAILING: {

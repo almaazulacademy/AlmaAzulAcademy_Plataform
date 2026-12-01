@@ -2,7 +2,7 @@
 with expected(sig, norm, server) as (values
   ('public.payment_confirmed_by(uuid,text)','ebf6bfa71e95eca65c923ca204b0a6e5',false),
   ('public.record_payment_reference(uuid,text,text,text)','329eb002d45f70bc96f10b1fbb3e8c48',true),
-  ('public.claim_payment_references(integer)','1cae8a4f76aa4ecae134373918ecf68e',true),
+  ('public.claim_payment_references(integer)','c01f3eb89bc05d7fc7cf00f38aae92cf',true),
   ('public.settle_payment_reference(uuid,text,integer)','929d8bbba76b15944d3dff1d4d801d97',true),
   ('public.latest_payment_reference(uuid)','3a29608843ab17c7ec32b8d65981471c',true),
   ('public.admin_list_payment_alerts(uuid)','c145f8135c7cd3be16831e25ad233b9a',true),

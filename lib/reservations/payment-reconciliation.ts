@@ -29,7 +29,7 @@
 
 import { getPaymentProvider } from "@/lib/payments";
 import { PaymentProviderError } from "@/lib/payments/payment-provider";
-import { newRequestId, type PaymentSource } from "@/lib/payments/observability";
+import { newRequestId, sanitizePaymentPayload, type PaymentSource } from "@/lib/payments/observability";
 import { recordPaymentStep } from "@/lib/payments/payment-trail";
 import {
   confirmPaymentWithJobs,
@@ -267,6 +267,7 @@ async function checkExtraPayment(candidate: Candidate, ports: ConfirmationPorts,
   const requestId = newRequestId();
   let verdict: "APPROVED" | "INCONCLUSIVE" | "ERROR" | "MISMATCH";
   let charged: number | null = null;
+  let gateway: unknown = null;
   try {
     const verified = await (ports.provider ?? getPaymentProvider()).verifyPayment({
       orderId: candidate.reservation_id,
@@ -275,6 +276,7 @@ async function checkExtraPayment(candidate: Candidate, ports: ConfirmationPorts,
       expectedAmountCents: candidate.total_cents,
     });
     verdict = verified.paid ? "APPROVED" : "INCONCLUSIVE";
+    gateway = verified.raw;
     charged = verified.paid ? verified.chargedAmountCents : null;
   } catch (error) {
     verdict = error instanceof PaymentProviderError && error.causeCode === "PAYMENT_AMOUNT_MISMATCH" ? "MISMATCH" : "ERROR";
@@ -290,6 +292,7 @@ async function checkExtraPayment(candidate: Candidate, ports: ConfirmationPorts,
     outcome: verdict === "ERROR" ? "FAILED" : "OK", orderId: candidate.reservation_id,
     providerReference: candidate.invoice_slug, providerEventId: candidate.transaction_id,
     errorCode: typeof alert === "string" ? alert : undefined, stage: "reconciliation",
+    payload: { reservation_status: candidate.reservation_status, attempt: candidate.attempts, gateway: sanitizePaymentPayload(gateway) },
   });
   return alert ? "INCIDENT" : "HOLD";
 }
