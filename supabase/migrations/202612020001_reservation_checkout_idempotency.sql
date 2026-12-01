@@ -15,6 +15,8 @@ create table if not exists public.reservation_checkout_attempts (
   status text not null default 'STARTED'
     check (status in ('STARTED', 'COMPLETED', 'FAILED_DEFINITE', 'FAILED_UNCERTAIN', 'SUPERSEDED', 'DISCARDED')),
   error_code text check (error_code is null or error_code ~ '^[A-Z0-9_]{1,64}$'),
+  -- Valor pedido ao gateway: um link só vale para a reserva que ainda custa isso.
+  total_cents integer not null check (total_cents > 0),
   lease_until timestamptz not null,
   created_at timestamptz not null default now(),
   finished_at timestamptz
@@ -36,10 +38,19 @@ set search_path = public
 as $$
   select case
     when (p_reservation).status::text in ('CONFIRMED', 'AWAITING_RESCHEDULE') then 'PAID'
+    -- Venceu com um link nas mãos do cliente: o pagamento pode estar a caminho.
+    -- Nunca convida a pagar de novo; um pedido novo exige recarregar a página.
+    when (p_reservation).status::text = 'EXPIRED' and (p_reservation).checkout_url is not null then 'PAYMENT_CHECK'
     when (p_reservation).status::text <> 'PRE_RESERVED' then 'CLOSED'
     -- Em retenção o prazo do cliente já passou e o pagamento está em conferência.
     when (p_reservation).payment_hold_until is not null then 'PAYMENT_CHECK'
-    when (p_reservation).expires_at <= now() then 'CLOSED'
+    when (p_reservation).expires_at <= now() then
+      case when (p_reservation).checkout_url is not null then 'PAYMENT_CHECK' else 'CLOSED' end
+    -- Turma cancelada, arquivada ou já iniciada não recebe pagamento novo.
+    when not exists (
+      select 1 from public.sessions s
+      where s.id = (p_reservation).session_id and s.status::text in ('OPEN', 'CLOSED') and s.starts_at > now()
+    ) then 'CLOSED'
     when (p_reservation).checkout_url is not null then 'READY'
   end
 $$;
@@ -99,6 +110,11 @@ begin
     'experienceTitle', (select e.title from public.experiences e where e.id = target.experience_id)
   );
   if target.checkout_url is not null then
+    -- Link gerado por outro valor: não é devolvido nem substituído. Equipe confere.
+    if exists (
+      select 1 from public.reservation_checkout_attempts a
+      where a.reservation_id = target.id and a.status = 'COMPLETED' and a.total_cents <> target.total_cents
+    ) then return jsonb_build_object('state', 'PAYMENT_CHECK'); end if;
     return details || jsonb_build_object('state', 'READY', 'checkoutUrl', target.checkout_url);
   end if;
   -- Sem tempo para pedir e gravar um link: melhor um pedido novo que um link que nasce vencido.
@@ -113,8 +129,8 @@ begin
   end if;
 
   -- 45 s: acima do teto de espera do gateway (20 s) mais as gravações.
-  insert into public.reservation_checkout_attempts (reservation_id, lease_until)
-  values (target.id, now() + interval '45 seconds') returning id into token;
+  insert into public.reservation_checkout_attempts (reservation_id, total_cents, lease_until)
+  values (target.id, target.total_cents, now() + interval '45 seconds') returning id into token;
   return details || jsonb_build_object('state', 'START', 'token', token);
 end;
 $$;
@@ -148,7 +164,7 @@ begin
   if mine.status = 'COMPLETED' and state = 'READY' and target.checkout_url = p_checkout_url then
     return jsonb_build_object('state', 'READY', 'checkoutUrl', target.checkout_url, 'expiresAt', target.expires_at);
   end if;
-  if mine.status <> 'STARTED' or state is not null then
+  if mine.status <> 'STARTED' or state is not null or mine.total_cents <> target.total_cents then
     update public.reservation_checkout_attempts
     set status = 'DISCARDED', finished_at = now() where id = mine.id and status in ('STARTED', 'SUPERSEDED');
     -- O link vencedor, se houver, é o que vale; este nunca é entregue.

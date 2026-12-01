@@ -11,6 +11,12 @@ import { SITE_URL } from "@/lib/site";
 import { getSupabaseAdminClient } from "@/lib/supabase/server";
 
 /**
+ * Espera por outro envio (3,5 s) + gateway (até 20 s) + gravação com repetição.
+ * Sem o limite explícito, a função poderia morrer com o link recém-criado.
+ */
+export const maxDuration = 60;
+
+/**
  * Origem usada em redirect_url e webhook_url do checkout.
  *
  * A InfinitePay precisa alcançar o webhook de fora, então a origem tem que ser

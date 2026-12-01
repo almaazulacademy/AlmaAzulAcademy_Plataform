@@ -28,11 +28,11 @@ Também corrigido: dois primeiros envios simultâneos batiam na chave única e u
 | `READY` | link vigente | mantém |
 | `IN_PROGRESS` | espera até 3,5 s; depois 409 | mantém |
 | `MISMATCH` | 409, dados diferentes | nova |
-| `CLOSED` | 409, vencida, expirada ou cancelada | nova |
-| `PAYMENT_CHECK` | 409, pagamento em conferência | mantém |
+| `CLOSED` | 409: cancelada, vencida sem link, turma cancelada, arquivada ou iniciada | nova |
+| `PAYMENT_CHECK` | 409: em retenção, vencida com link ou valor alterado depois do link. Não convida a pagar de novo | mantém; pedido novo só recarregando |
 | `PAID` | 409, já paga | mantém |
 
-A concessão dura 45 s (o gateway espera no máximo 20 s). Se a função travar, outro envio assume, e o link atrasado é descartado, nunca entregue. `reservation_checkout_attempts` guarda cada tentativa, sem link e sem dado pessoal.
+A concessão dura 45 s: 20 s do gateway no teto + duas gravações de até 8 s (`statement_timeout` da API) = 36 s. A rota tem `maxDuration` de 60 s. O valor pedido fica na tentativa, e o link só é gravado se a reserva ainda custar isso. Se a função travar, outro envio assume, e o link atrasado é descartado, nunca entregue. `reservation_checkout_attempts` guarda cada tentativa, sem link e sem dado pessoal.
 
 **Falha certa** (nada foi pedido ao gateway): cancela na hora, só se toda tentativa anterior também foi certa. **Falha incerta** (timeout, rede, resposta ilegível): o link pode existir, então a reserva fica por até 15 minutos; reenviar retoma o mesmo `order_nsu` e devolve as 2 horas.
 
@@ -46,4 +46,4 @@ A concessão dura 45 s (o gateway espera no máximo 20 s). Se a função travar,
 
 ## Aplicação (com autorização)
 
-Publicar o código antes não muda nada: sem a função, vale o fluxo anterior. `reservation_checkout_preflight.sql` → migration em `begin;` + `set local lock_timeout = '5s';` … `commit;` → `reservation_checkout_postcheck.sql`. A partir daí o fluxo novo vale na hora, inclusive para quem já está com a página aberta; formulário antigo ignora `retry` e só precisa recarregar. Ordem: código primeiro, migration depois, fora de horário de venda. Rollback remove as funções e mantém a trilha.
+**Migration primeiro, código depois.** Sozinha, a migration é inerte: o código publicado não a chama. Assim o fluxo anterior nunca roda junto com o novo por cache desatualizado da API. Se o código sair antes, ele segue no fluxo anterior, sem a correção. `reservation_checkout_preflight.sql` → migration em `begin;` + `set local lock_timeout = '5s';` … `commit;` → `reservation_checkout_postcheck.sql`. Confirmar que a API enxerga a função, depois merge, fora de horário de venda: por alguns segundos os dois deploys atendem juntos. Formulário antigo aberto ignora `retry` e só precisa recarregar. A chave estrangeira trava `reservations` contra escrita por instantes. Rollback remove as funções e mantém a trilha.

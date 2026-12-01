@@ -18,7 +18,6 @@
  */
 
 import { startCheckoutLegacy } from "./checkout-legacy.ts";
-import { isMissingFunction } from "../supabase/rpc-fallback.ts";
 
 export type ReservationRequest = {
   sessionId: string;
@@ -58,7 +57,7 @@ export const IN_PROGRESS_MAX_WAITS = 5;
 
 const REFUSALS: Record<string, { status: number; message: string; retry?: CheckoutRetry }> = {
   PAID: { status: 409, message: "Esta reserva já foi paga. Consulte em Minha reserva; não pague de novo." },
-  PAYMENT_CHECK: { status: 409, message: "Estamos conferindo o pagamento desta reserva. Aguarde alguns minutos e consulte em Minha reserva; não pague de novo." },
+  PAYMENT_CHECK: { status: 409, message: "Estamos conferindo o pagamento desta reserva. Se você já pagou, não pague de novo: aguarde e consulte em Minha reserva. Se não pagou e o prazo terminou, recarregue a página para fazer uma nova reserva." },
   CLOSED: { status: 409, retry: "NEW_KEY", message: "O prazo desta tentativa terminou e o link dela não vale mais. Se você já pagou, consulte Minha reserva e não pague de novo. Se não pagou, envie outra vez para começar uma nova reserva." },
   MISMATCH: { status: 409, retry: "NEW_KEY", message: "Os dados mudaram depois que uma reserva já tinha sido iniciada. A anterior vence sozinha se não for paga. Se você já pagou, não envie de novo. Para reservar com os dados atuais, envie outra vez." },
   IN_PROGRESS: { status: 409, retry: "SAME_KEY", message: "O link de pagamento desta reserva está sendo gerado. Aguarde alguns segundos e envie de novo: nada será duplicado." },
@@ -88,9 +87,18 @@ function uncertain(): CheckoutOutcome {
   };
 }
 
+/**
+ * Só a ausência da própria função. Um erro "function ... does not exist" vindo de
+ * dentro dela não pode cair, em silêncio, no fluxo sem proteção.
+ */
+function isBeforeMigration(error: { message: string; code?: string }) {
+  return error.code === "PGRST202" && error.message.includes("begin_reservation_checkout");
+}
+
 /** Falha de que se tem certeza: nada chegou a ser pedido à InfinitePay. */
 function isDefinite(error: unknown) {
-  return (error as { causeCode?: unknown } | null)?.causeCode === "MISSING_CONFIGURATION";
+  return (error as { causeCode?: unknown } | null)?.causeCode === "MISSING_CONFIGURATION"
+    || (error as { causeCode?: unknown } | null)?.causeCode === "INCONSISTENT_AMOUNT";
 }
 
 function failureCode(error: unknown) {
@@ -126,7 +134,7 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
     const result = await ports.rpc("begin_reservation_checkout", beginArgs);
     if (result.error) {
       // Só antes da migration. Nada foi criado ainda: o fluxo anterior assume.
-      if (isMissingFunction(result.error)) return startCheckoutLegacy(input, ports);
+      if (isBeforeMigration(result.error)) return startCheckoutLegacy(input, ports);
       return { kind: "CREATION_ERROR", message: result.error.message };
     }
     begun = parseBegun(result.data);
@@ -145,6 +153,10 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
 
   let checkout;
   try {
+    // A InfinitePay cobra quantidade × unitário: precisa dar exatamente o total gravado.
+    if (!Number.isInteger(order.quantity) || order.quantity < 1 || order.totalCents <= 0 || order.totalCents % order.quantity !== 0) {
+      throw Object.assign(new Error("valor inconsistente"), { causeCode: "INCONSISTENT_AMOUNT" });
+    }
     checkout = await ports.createCheckout(order);
   } catch (error) {
     const definite = isDefinite(error);

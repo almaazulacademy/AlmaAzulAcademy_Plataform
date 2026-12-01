@@ -1,9 +1,9 @@
 -- IDEMPOTÊNCIA DO LINK — POSTCHECK (SOMENTE LEITURA). Depois de 202612020001.
 -- ASSINATURA e IMPRESSAO precisam ser iguais às do preflight (vendas no intervalo mudam a impressão).
 with expected(sig, norm, server) as (values
-  ('public.reservation_checkout_state(public.reservations)', '8429ee9087f4e9e69a29de9ff21affd4', false),
-  ('public.begin_reservation_checkout(uuid,text,text,text,text,integer,text,uuid)', '628f5b244804dd01f99c205e07dbf095', true),
-  ('public.complete_reservation_checkout(uuid,uuid,text,text,text)', 'b85c4023ecda4d082fd96a28d9b44765', true),
+  ('public.reservation_checkout_state(public.reservations)', '1a0221d6782091a4e97f10ef419a66b4', false),
+  ('public.begin_reservation_checkout(uuid,text,text,text,text,integer,text,uuid)', '78eff1345393ca8ba60c22747ef5e2dd', true),
+  ('public.complete_reservation_checkout(uuid,uuid,text,text,text)', '08abba39c3107bc0ccd609b8ed944205', true),
   ('public.fail_reservation_checkout(uuid,uuid,boolean,text)', 'f647af62a6297230f98385add3c35a7f', true)
 ), checks as (
   select 'FUNCAO ' || split_part(sig, '(', 1) as check_name, coalesce(md5(regexp_replace(btrim(p.prosrc, E' \t\r\n'), '\s+', ' ', 'g')), 'AUSENTE') as result,

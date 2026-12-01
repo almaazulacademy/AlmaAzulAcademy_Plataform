@@ -182,12 +182,17 @@ test("4: mesma chave com sessão, quantidade, contato ou observação diferente 
 });
 
 test("5: vencida, expirada ou cancelada nunca devolve o link antigo nem chama o gateway", async () => {
-  for (const change of ["expires_at = now() - interval '1 minute'", "status = 'EXPIRED'", "status = 'CANCELLED', cancelled_at = now()"]) {
+  for (const [change, code, retry] of [
+    ["expires_at = now() - interval '1 minute'", "CHECKOUT_PAYMENT_CHECK", undefined],
+    ["status = 'EXPIRED'", "CHECKOUT_PAYMENT_CHECK", undefined],
+    ["status = 'CANCELLED', cancelled_at = now()", "CHECKOUT_CLOSED", "NEW_KEY"],
+    ["checkout_url = null, expires_at = now() - interval '1 minute'", "CHECKOUT_CLOSED", "NEW_KEY"],
+  ] as const) {
     const input = await h.request();
     ready(await run(input));
     await h.fx.rows(`update public.reservations set created_at = now() - interval '3 hours', ${change} where idempotency_key = $1::uuid`, [input.idempotencyKey]);
     const calls = h.gateway.calls.length;
-    refused(await run(input), "CHECKOUT_CLOSED", "NEW_KEY");
+    refused(await run(input), code, retry);
     assert.equal(h.gateway.calls.length, calls);
   }
 });
@@ -226,6 +231,90 @@ test("pagamento confirmado durante a nova tentativa: nada é regravado e o clien
   assert.deepEqual([row.status, row.checkout_url], ["CONFIRMED", null]);
   // Falhar também não mexe numa reserva paga; e reenviar, mesmo com outros dados, só avisa.
   refused(await run({ ...input, quantity: 4 }), "CHECKOUT_PAID", undefined);
+});
+
+test("turma cancelada, arquivada ou iniciada não devolve nem grava link; fechada para vendas continua pagável", async () => {
+  for (const change of ["status = 'CANCELLED'", "status = 'ARCHIVED'", "starts_at = now() - interval '1 minute'"]) {
+    const input = await h.request();
+    ready(await run(input));
+    await h.fx.rows(`update public.sessions set ${change} where id = $1::uuid`, [input.sessionId]);
+    refused(await run(input), "CHECKOUT_CLOSED", "NEW_KEY");
+    const during = await h.request();
+    const slow = h.gateway.hold();
+    const pending = run(during);
+    await slow.reached;
+    await h.fx.rows(`update public.sessions set ${change} where id = $1::uuid`, [during.sessionId]);
+    slow.resolve();
+    refused(await pending, "CHECKOUT_CLOSED", "NEW_KEY");
+    assert.equal((await h.reservation(during)).checkout_url, null);
+  }
+  const closed = await h.request();
+  ready(await run(closed));
+  await h.fx.rows(`update public.sessions set status = 'CLOSED' where id = $1::uuid`, [closed.sessionId]);
+  ready(await run(closed));
+});
+
+test("cancelada pela equipe enquanto o gateway responde: o link não é gravado nem entregue", async () => {
+  const input = await h.request();
+  const slow = h.gateway.hold();
+  const pending = run(input);
+  await slow.reached;
+  await h.fx.call(`public.cancel_pre_reservation($1::uuid)`, [(await h.reservation(input)).id]);
+  slow.resolve();
+  refused(await pending, "CHECKOUT_CLOSED", "NEW_KEY");
+  assert.deepEqual([(await h.reservation(input)).status, (await h.reservation(input)).checkout_url], ["CANCELLED", null]);
+});
+
+test("Stand-by: reserva paga aguardando nova turma, e já reagendada, nunca recebe outro link", async () => {
+  const input = await h.request();
+  ready(await run(input));
+  const row = await h.reservation(input);
+  assert.equal(await h.pay(row), "CONFIRMED");
+  await h.fx.setStandby(row.id);
+  refused(await run(input), "CHECKOUT_PAID", undefined);
+  const target = await h.fx.makeSession(h.fx.IMERSAO.id, { price: 7_000 });
+  await h.fx.reschedule(row.id, target);
+  const calls = h.gateway.calls.length;
+  refused(await run(input), "CHECKOUT_PAID", undefined);
+  assert.equal(h.gateway.calls.length, calls);
+  assert.equal((await h.reservation(input)).total_cents, 14_000);
+});
+
+test("valor: o link só é gravado e devolvido se custar exatamente o total da reserva", async () => {
+  const during = await h.request();
+  const slow = h.gateway.hold();
+  const pending = run(during);
+  await slow.reached;
+  await h.fx.rows(`update public.reservations set unit_price_cents = 6000 where idempotency_key = $1::uuid`, [during.idempotencyKey]);
+  slow.resolve();
+  refused(await pending, "CHECKOUT_IN_PROGRESS", "SAME_KEY");
+  assert.equal(ready(await run(during)).body.totalCents, 12_000);
+
+  const later = await h.request();
+  ready(await run(later));
+  await h.fx.rows(`update public.reservations set unit_price_cents = 6000 where idempotency_key = $1::uuid`, [later.idempotencyKey]);
+  refused(await run(later), "CHECKOUT_PAYMENT_CHECK", undefined);
+
+  const odd = await h.request();
+  const calls = h.gateway.calls.length;
+  const broken = await run(odd, { ...h.ports, rpc: async (name, args) => {
+    const result = await h.ports.rpc(name, args);
+    return name === "begin_reservation_checkout" ? { ...result, data: { ...(result.data as object), totalCents: 14_001 } } : result;
+  } });
+  refused(broken, "CHECKOUT_FAILED", "NEW_KEY");
+  assert.equal(h.gateway.calls.length, calls, "total que não fecha com quantidade × unitário não chega ao gateway");
+});
+
+test("reserva criada pelo fluxo anterior é compatível: com link devolve o dela; sem link gera um", async () => {
+  const withLink = await h.request();
+  const create = (input: typeof withLink) => h.fx.call(`public.create_pre_reservation($1::uuid, $2, $3, $4, $5, $6, '', $7::uuid)`, [input.sessionId, input.fullName, input.cpf, input.phone, input.email, input.quantity, input.idempotencyKey]);
+  const old = await create(withLink);
+  await h.fx.call(`public.attach_payment_checkout($1::uuid, 'INFINITEPAY', 'slug-antigo', 'https://checkout.teste/antigo')`, [old.reservationId]);
+  assert.equal(ready(await run(withLink)).body.checkoutUrl, "https://checkout.teste/antigo");
+  const without = await h.request();
+  await create(without);
+  ready(await run(without));
+  assert.equal(await h.count(without.sessionId), 1);
 });
 
 test("webhook repetido: um evento de pagamento, um estado", async () => {
@@ -270,8 +359,10 @@ test("reserva com cupom (fase 4) continua com o valor congelado ao retomar a cha
 
 test("sem a migration, o fluxo anterior assume; qualquer outro erro não cai nele", async () => {
   const input = await h.request();
-  const missing = { ...h.ports, rpc: (name: string, args: Record<string, unknown>) => name === "begin_reservation_checkout" ? Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function" } }) : h.ports.rpc(name, args) };
+  const missing = { ...h.ports, rpc: (name: string, args: Record<string, unknown>) => name === "begin_reservation_checkout" ? Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function public.begin_reservation_checkout(...) in the schema cache" } }) : h.ports.rpc(name, args) };
   ready(await run(input, missing));
+  h.admin.failRpc("begin_reservation_checkout", { code: "42883", message: "function digest(text, unknown) does not exist" });
+  assert.equal((await run(await h.request())).kind, "CREATION_ERROR", "erro de dentro da função não cai no fluxo sem proteção");
   h.admin.failRpc("begin_reservation_checkout", { code: "57014", message: "statement timeout" });
   const calls = h.gateway.calls.length;
   assert.equal((await run(await h.request())).kind, "CREATION_ERROR");
@@ -284,7 +375,7 @@ test("só o servidor executa; a trilha não guarda link nem dado pessoal; motor 
     assert.deepEqual([row.a, row.b, row.s], [false, false, true], name);
   }
   const columns = await h.fx.rows(`select column_name from information_schema.columns where table_name = 'reservation_checkout_attempts' order by 1`);
-  assert.deepEqual(columns.map((item) => item.column_name), ["created_at", "error_code", "finished_at", "id", "lease_until", "reservation_id", "status"]);
+  assert.deepEqual(columns.map((item) => item.column_name), ["created_at", "error_code", "finished_at", "id", "lease_until", "reservation_id", "status", "total_cents"]);
   const sql = source("supabase/migrations/202612020001_reservation_checkout_idempotency.sql");
   for (const name of ["create_pre_reservation", "confirm_reservation_payment", "reconcile_reservation_payment", "expire_pre_reservations", "attach_payment_checkout", "cancel_pre_reservation"]) {
     assert.doesNotMatch(sql, new RegExp(`function public\\.${name}\\s*\\(`), name);
