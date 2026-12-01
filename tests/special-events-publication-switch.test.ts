@@ -208,7 +208,7 @@ test("página de reserva: lê o tipo real da sessão e nunca mostra a tela regul
   assert.match(page, /if \(hiddenEvent\) session = null;/);
   assert.ok(page.indexOf("{hiddenEvent ? (") < page.indexOf(") : event ? ("), "o bloqueio vem antes de qualquer tela");
   const route = source("app/api/reservations/route.ts");
-  assert.ok(route.indexOf("loadSessionBookingRules(") < route.indexOf("create_pre_reservation"), "regra antes da pré-reserva");
+  assert.ok(route.indexOf("loadSessionBookingRules(") < route.indexOf("startReservationCheckout(input"), "regra antes da pré-reserva");
 });
 
 // ===========================================================================

@@ -113,7 +113,7 @@ test("acesso direto: com a venda fechada, nem o id da sessão abre uma reserva d
   const route = source("app/api/reservations/route.ts");
   const rules = route.indexOf("loadSessionBookingRules(");
   const rejection = route.indexOf("eventBookingRejection(rules, input.quantity, isEventBookingOpen())");
-  const creation = route.indexOf('admin.rpc("create_pre_reservation"');
+  const creation = route.indexOf("startReservationCheckout(input");
   assert.ok(rules > 0 && rejection > rules && creation > rejection, "regras → recusa → pré-reserva");
   assert.match(route, /status: 503/, "sem conseguir ler as regras, não abre reserva");
 });
