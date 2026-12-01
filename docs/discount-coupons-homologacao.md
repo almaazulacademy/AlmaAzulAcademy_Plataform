@@ -1,68 +1,47 @@
-# Cupons — roteiro de homologação do painel (fase 3)
+# Cupons — homologação do painel (fase 3)
 
 [Cupons de desconto](discount-coupons.md)
 
-Roteiro para ver o painel **Marketing → Cupons de desconto** funcionando antes do merge da fase 3. Nada aqui liga o checkout público: `COUPONS_CHECKOUT_ENABLED` continua ausente o tempo todo, então nenhum cliente consegue usar cupom, nem o de teste.
+## Ambiente: isolado, na máquina de quem testa
 
-## Antes de começar (tudo depende de autorização do Rudah)
+```bash
+pnpm homologation:coupons
+```
 
-1. **Migration aplicada.** A consulta de presença precisa dar `APLICADA` e o `discount_coupons_postcheck.sql` precisa dar `CUPONS_POSTCHECK_OK`. Sem a migration, as páginas mostram "Aplique a migration de cupons" e o roteiro para aqui.
-2. **Preview da branch, não Production.** Na Vercel, criar só para Preview e só para a branch `claude/cupons-fase-3-painel`:
-   - `COUPONS_ADMIN_ENABLED` = `true`
-   - `SUPABASE_SERVICE_ROLE_KEY` (o Preview não tem; sem ela o login do painel não funciona)
-   Depois, fazer redeploy do Preview da branch. **O Preview usa o banco de produção:** tudo que for gravado no passo B é real.
-3. **Contas.** Uma conta ADMIN e uma OPERATOR ativas em `admin_users`. Se não houver OPERATOR, o passo D fica para quando houver.
+`scripts/homologation/coupons-local.ts` sobe um Postgres em memória (PGlite) com **todas as migrations do repositório**, um emulador mínimo da API do Supabase em `127.0.0.1:54399` e o site em `http://localhost:3217/login`, com `COUPONS_ADMIN_ENABLED=true` só naquele processo. Nada fala com produção: chaves fictícias, integrações sem configuração, dados que somem ao encerrar. Recusa iniciar se houver arquivo `.env`.
 
-## A. Só leitura (não grava nada)
+As contas fictícias (`admin@`, `operador@` e `instrutor@teste.local`) e a senha ficam no próprio script. `--producao` usa o build de produção (feito antes, com as mesmas variáveis fictícias); `--painel-desligado` confere a variável desligada.
 
-| # | Onde | O que conferir |
-| --- | --- | --- |
-| A1 | Menu lateral (ADMIN) | Grupo **Marketing** com **Cupons de desconto**; o resto do menu igual ao de Production |
-| A2 | `/admin/marketing/cupons` | Estado vazio "Nenhum cupom cadastrado", botão **Novo cupom**, filtro por situação (inclusive "Com limite excedido") e busca por código |
-| A3 | `/admin/marketing/cupons/novo` | Campos: código, percentual, início, término, limite (ilimitado ou quantidade), aplicabilidade, status inicial e descrição |
-| A4 | Experiências elegíveis | Em "Experiências específicas": todas as regulares aparecem; eventos especiais (ESSÊNCIA) aparecem separados e só entram se marcados |
-| A5 | Validação sem salvar | Percentual 0 e 100, término antes do início e código vazio mostram erro no campo. **Não clicar em Criar** |
-| A6 | Celular (375 px) | Lista, formulário e detalhe sem rolagem horizontal da página |
-
-## B. Grava no banco de produção (um único cupom de teste)
-
-Usar sempre o mesmo cupom, criado **inativo**. Cupom não se apaga (só se desativa), então ele fica no banco como registro do teste.
-
-| # | Ação | Resultado esperado |
-| --- | --- | --- |
-| B1 | Criar `HOMOLOGPAINEL`, 10%, sem datas, limite 5, uma experiência regular, status **Inativo**, descrição "Teste de homologação do painel — não divulgar" | Volta para o detalhe; situação **Inativo**; validade "Sem prazo"; limite "5" |
-| B2 | Criar de novo `homologpainel` (minúsculas) | Erro de código duplicado (409); nada é criado |
-| B3 | Editar: limite 5 → 3 e descrição | Salva; código, percentual e experiências continuam editáveis (ainda sem uso) |
-| B4 | Abrir a edição em duas abas, salvar na primeira e depois na segunda | A segunda recebe "Este cupom foi alterado por outra pessoa enquanto você editava" (409) e nada é sobrescrito |
-| B5 | **Ativar cupom** e **Desativar cupom** pelo detalhe, com motivo | Situação alterna **Ativo/Inativo**; a lista acompanha. O checkout continua sem campo de cupom |
-| B6 | Terminar **inativo** | Situação final **Inativo** |
-
-## C. Indicadores, utilizações e liberação (sem uso real)
-
-O cupom de teste não tem utilizações, porque o checkout está desligado. No detalhe dele, conferir só o desenho:
-
-| # | O que conferir |
+| Opção avaliada | Decisão |
 | --- | --- |
-| C1 | Cartões de utilizações por estado, receita confirmada, descontos concedidos e "Aguardando pagamento" com zero e sem quebra de layout |
-| C2 | Histórico de utilizações com o estado vazio "Nenhuma utilização ainda" |
-| C3 | Nenhum alerta de "Limite excedido" e nenhum botão de liberação (só aparecem com uso pago e cancelado) |
+| Postgres em memória + emulador local | **Escolhida**: custo zero, sem conta, sem dado real, mesmas migrations e RPCs, permissões por papel |
+| Projeto Supabase separado | Fica para a fase 4, se for preciso um endereço público (webhook da InfinitePay). Nunca copiar clientes |
+| Postgres local instalado | Sem ganho sobre o CI, que já roda a concorrência em Postgres real |
+| Preview com a service role de produção | **Descartada**: gravaria no banco real |
 
-Valores diferentes de zero, o alerta de limite excedido, o histórico com linhas e a **liberação manual auditada** só aparecem com utilizações reais. Na fase 3 eles estão cobertos pelos testes automáticos, que rodam as RPCs reais com pré-reserva, pagamento, expiração, reconciliação tardia e cancelamento (`tests/discount-coupons-admin.test.ts`). A conferência visual com valores fica para a homologação da fase 4, com a compra de teste pelo checkout. **Não criar utilizações por SQL em produção:** elas seguram vaga e não podem ser apagadas.
+**O que o emulador não prova:** latência e tempo limite do Supabase, cache de funções do PostgREST, login real e RLS do painel da Supabase. A conferência disso é o acesso somente leitura depois de ligar a variável. Disputa real por lock é coberta no CI, em `tests/discount-coupons-concurrency.test.ts`.
 
-## D. Permissões (OPERATOR)
+## Resultado (01/12/2026)
 
-| # | Ação | Resultado esperado |
-| --- | --- | --- |
-| D1 | Entrar como OPERATOR e abrir a lista e o detalhe do `HOMOLOGPAINEL` | Consulta tudo; não aparecem **Novo cupom**, **Editar**, **Ativar cupom/Desativar cupom** nem **Liberar utilização** |
-| D2 | Digitar `/admin/marketing/cupons/novo` e `/admin/marketing/cupons/<id>/editar` | Volta para a lista/detalhe |
-| D3 | Instrutor | Não entra no painel |
+Verificações funcionais por HTTP contra o build de produção: criação (válidas e recusas), aplicabilidade por base e evento, edição antes e depois do uso, versão velha, disputa de edições, ativar e desativar com histórico preservado, limite, excesso por pagamento tardio, receita, desconto e pendente conferidos com conta independente, paginação e filtro, liberação auditada, falhas do banco, OPERATOR, INSTRUTOR, sem sessão e origem externa.
 
-## E. Desligar e conferir
+Telas vistas em 320, 360, 375, 414, 768, 820, 1024, 1180, 1280, 1366 e 1440 px, sem corte nem rolagem horizontal.
 
-1. Remover `COUPONS_ADMIN_ENABLED` e `SUPABASE_SERVICE_ROLE_KEY` do Preview da branch e fazer redeploy.
-2. Conferir que o grupo **Marketing** sumiu e que `/admin/marketing/cupons` responde 404.
-3. Conferir na Vercel que nenhuma variável `COUPONS_*` existe em Production.
+| Problema encontrado | Correção |
+| --- | --- |
+| Duas edições quase simultâneas: a segunda apagava o limite gravado pela primeira, com "atualizado" para as duas | Versão conferida no banco com o cupom travado (`202612010001`) |
+| Experiências de mesmo nome em bases diferentes, indistinguíveis no formulário e no detalhe | Agrupadas por base; base ao lado do título no detalhe |
+| Erros de preenchimento fora da tela, sem destaque, e que não sumiam ao corrigir | Foco e rolagem até o primeiro campo, borda vermelha, erro some ao digitar |
+| Caixas de experiências estouravam a largura no celular | Largura contida |
+| Cupom em excesso: texto dizia que o limite não podia ficar no valor em que já estava | Texto e mínimo corrigidos |
+| Histórico de 4.700 px com as linhas que pedem ação no meio | Páginas de 20 e filtro por estado |
+| `lock timeout` aparecia como falha de conexão | Mensagem própria: nada foi alterado |
+| Lista com ações empilhadas e sete indicadores espremidos | Tabela e grade reorganizadas |
+| Em telas baixas, "Cupons de desconto" ficava fora da parte visível do menu | O menu rola até a página atual |
 
-## Registro
+## Antes de ligar em produção (cada passo com autorização)
 
-Anotar data, quem executou, o id do `HOMOLOGPAINEL` e o resultado de cada linha (OK ou o que apareceu). Qualquer resultado diferente do esperado suspende o merge da fase 3.
+1. Merge do PR da fase 3 (a variável continua ausente).
+2. `202612010001_coupon_update_guard.sql`, com preflight e postcheck.
+3. `COUPONS_ADMIN_ENABLED=true` só em Production. `COUPONS_CHECKOUT_ENABLED` continua ausente e o mínimo, nulo: nenhum cupom é aplicado.
+4. Conferência somente leitura: menu, lista vazia e formulário, sem criar cupom.

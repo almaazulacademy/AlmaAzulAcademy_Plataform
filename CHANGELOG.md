@@ -3,8 +3,9 @@
 ## Cupons de desconto — fase 3 (painel)
 
 - **Marketing → Cupons de desconto** no painel: lista com filtros e alerta de limite excedido, criação, edição com campos bloqueados depois do 1º uso, ativação/desativação, detalhe com utilizações, receita confirmada e liberação manual com justificativa.
-- **ADMIN altera, OPERATOR consulta**, conferido na tela, nas rotas e no banco. Edição sobre versão velha é recusada (409).
-- **Nada ligado**: `COUPONS_ADMIN_ENABLED` desligada esconde o menu e responde 404 nas páginas e rotas. Sem migration nova; checkout público sem mudança. Detalhes em [docs/discount-coupons.md](docs/discount-coupons.md).
+- **ADMIN altera, OPERATOR consulta**, conferido na tela, nas rotas e no banco. Edição sobre versão velha é recusada (409) no banco, com o cupom travado.
+- **Nada ligado**: `COUPONS_ADMIN_ENABLED` desligada esconde o menu e o conteúdo das páginas ("não encontrada") e responde 404 nas rotas. Migration nova só com uma função, `202612010001_coupon_update_guard.sql`, não aplicada; checkout público sem mudança. Detalhes em [docs/discount-coupons.md](docs/discount-coupons.md).
+- **Homologação** em ambiente isolado (`pnpm homologation:coupons`, banco em memória, sem produção): experiências agrupadas por base, erros com foco no campo, histórico paginado e filtrável, mensagem própria para espera por lock. Resultado em [docs/discount-coupons-homologacao.md](docs/discount-coupons-homologacao.md).
 
 ## ESSÊNCIA — programação de 23/11
 
@@ -54,7 +55,7 @@
 
 ## Cupons de desconto — fase 2 (banco e regras)
 
-- **Migration `202611020001_discount_coupons.sql`, não aplicada** (não antes de 08/11/2026): cupons percentuais de 1% a 99%, usos com valores congelados, prévia, pré-reserva com cupom envolvendo `create_pre_reservation` (que não muda), painel por RPC com auditoria, e régua de preço do Stand-by comparando o preço de lista.
+- **Migration `202611020001_discount_coupons.sql`, aplicada em produção em 13/11/2026**: cupons percentuais de 1% a 99%, usos com valores congelados, prévia, pré-reserva com cupom envolvendo `create_pre_reservation` (que não muda), painel por RPC com auditoria, e régua de preço do Stand-by comparando o preço de lista.
 - **Nada ligado**: `COUPONS_ADMIN_ENABLED` e `COUPONS_CHECKOUT_ENABLED` ausentes; `coupon_settings.min_charge_cents` nulo até o mínimo da InfinitePay ser confirmado. Reserva sem cupom segue o caminho de sempre.
 - Preflight, postcheck, relatório de usos e rollback em `supabase/`. Detalhes em [docs/discount-coupons.md](docs/discount-coupons.md).
 

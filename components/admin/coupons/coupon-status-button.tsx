@@ -40,7 +40,7 @@ export function CouponStatusButton({ couponId, code, status }: { couponId: strin
         open={open}
         title={activating ? `Ativar o cupom ${code}?` : `Desativar o cupom ${code}?`}
         description={activating
-          ? "O cupom volta a aceitar novas utilizações, dentro da validade, do limite e das experiências elegíveis. O motivo é opcional e fica na auditoria."
+          ? "O cupom passa a aceitar novas utilizações, dentro da validade, do limite e das experiências elegíveis. O motivo é opcional e fica na auditoria."
           : "Novas utilizações passam a ser recusadas. As reservas já feitas com o cupom mantêm o valor com desconto, e o histórico de utilizações e a auditoria são preservados. O motivo é opcional."}
         confirmLabel={activating ? "Ativar cupom" : "Desativar cupom"}
         tone={activating ? "neutral" : "danger"}

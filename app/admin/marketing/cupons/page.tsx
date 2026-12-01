@@ -95,36 +95,36 @@ export default async function AdminCouponsPage({ searchParams }: { searchParams:
       ) : (
         <div className="mt-4 overflow-hidden rounded-3xl border border-ink/10 bg-white">
           <table className="w-full text-left text-sm">
-            <thead className="hidden bg-mist/50 text-xs uppercase tracking-[0.12em] text-ink/55 lg:table-header-group">
+            <thead className="hidden bg-mist/50 text-xs uppercase tracking-[0.12em] text-ink/55 xl:table-header-group">
               <tr>
-                <th className="px-5 py-3 font-semibold">Código</th>
-                <th className="px-5 py-3 font-semibold">Desconto</th>
-                <th className="px-5 py-3 font-semibold">Utilizações</th>
-                <th className="px-5 py-3 font-semibold">Limite</th>
-                <th className="px-5 py-3 font-semibold">Validade</th>
-                <th className="px-5 py-3 font-semibold">Situação</th>
-                <th className="px-5 py-3"><span className="sr-only">Ações</span></th>
+                <th className="px-4 py-3 font-semibold">Código</th>
+                <th className="px-4 py-3 font-semibold">Desconto</th>
+                <th className="px-4 py-3 font-semibold">Utilizações</th>
+                <th className="px-4 py-3 font-semibold">Limite</th>
+                <th className="px-4 py-3 font-semibold">Validade</th>
+                <th className="px-4 py-3 font-semibold">Situação</th>
+                <th className="px-4 py-3"><span className="sr-only">Ações</span></th>
               </tr>
             </thead>
             <tbody className="divide-y divide-ink/10">
               {visible.map((coupon) => (
-                <tr key={coupon.id} className="grid gap-2 p-5 lg:table-row lg:p-0">
-                  <td className="lg:px-5 lg:py-4">
+                <tr key={coupon.id} className="grid gap-2 p-5 xl:table-row xl:p-0">
+                  <td className="xl:px-4 xl:py-4">
                     <Link href={`/admin/marketing/cupons/${coupon.id}`} className="font-mono text-sm font-semibold tracking-wide text-ink hover:text-lake">{coupon.code}</Link>
-                    {coupon.description ? <p className="mt-1 line-clamp-1 max-w-xs text-xs text-ink/50">{coupon.description}</p> : null}
+                    {coupon.description ? <p className="mt-1 line-clamp-2 max-w-xs text-xs text-ink/50">{coupon.description}</p> : null}
                   </td>
-                  <td className="font-semibold lg:px-5 lg:py-4"><span className="text-ink/45 lg:hidden">Desconto: </span>{coupon.percentOff}%</td>
-                  <td className="lg:px-5 lg:py-4"><span className="text-ink/45 lg:hidden">Utilizações: </span><span className="font-semibold">{coupon.uses.counted}</span>{coupon.uses.reserved ? <span className="block text-xs text-ink/45">{coupon.uses.reserved} aguardando pagamento</span> : null}</td>
-                  <td className="text-ink/70 lg:px-5 lg:py-4"><span className="text-ink/45 lg:hidden">Limite: </span>{couponLimitLabel(coupon.maxUses)}</td>
-                  <td className="text-ink/70 lg:px-5 lg:py-4"><span className="text-ink/45 lg:hidden">Validade: </span>{couponValidityLabel(coupon.validFrom, coupon.validUntil)}</td>
-                  <td className="lg:px-5 lg:py-4">
+                  <td className="font-semibold xl:px-4 xl:py-4"><span className="text-ink/45 xl:hidden">Desconto: </span>{coupon.percentOff}%</td>
+                  <td className="xl:px-4 xl:py-4"><span className="text-ink/45 xl:hidden">Utilizações: </span><span className="font-semibold">{coupon.uses.counted}</span>{coupon.uses.reserved ? <span className="block text-xs text-ink/45">{coupon.uses.reserved} aguardando pagamento</span> : null}</td>
+                  <td className="text-ink/70 xl:px-4 xl:py-4"><span className="text-ink/45 xl:hidden">Limite: </span>{couponLimitLabel(coupon.maxUses)}</td>
+                  <td className="text-ink/70 xl:px-4 xl:py-4"><span className="text-ink/45 xl:hidden">Validade: </span>{couponValidityLabel(coupon.validFrom, coupon.validUntil)}</td>
+                  <td className="xl:px-4 xl:py-4">
                     <div className="flex flex-wrap gap-1.5">
                       <CouponStateBadge state={coupon.state} />
                       <CouponOverLimitBadge overLimit={coupon.overLimit} excessCount={coupon.excessCount} />
                     </div>
                   </td>
-                  <td className="lg:px-5 lg:py-4 lg:text-right">
-                    <div className="flex flex-wrap gap-2 lg:justify-end">
+                  <td className="xl:px-4 xl:py-4 xl:text-right">
+                    <div className="flex flex-wrap gap-2 xl:justify-end min-[1400px]:flex-nowrap">
                       {manager ? <Link href={`/admin/marketing/cupons/${coupon.id}/editar`} className={buttonVariants({ variant: "ghost", size: "sm" })}><Pencil className="size-4" /> Editar</Link> : null}
                       <Link href={`/admin/marketing/cupons/${coupon.id}`} className={buttonVariants({ variant: "outline", size: "sm" })}>Detalhes <ArrowRight className="size-4" /></Link>
                     </div>

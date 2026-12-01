@@ -50,6 +50,11 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
     return () => { document.body.style.overflow = previousOverflow; };
   }, [mobileOpen]);
 
+  // Em telas baixas o menu rola: mantém a página atual à vista (Marketing fica no fim).
+  useEffect(() => {
+    for (const item of document.querySelectorAll("nav[data-admin-nav] [aria-current='page']")) item.scrollIntoView({ block: "nearest" });
+  }, [pathname, mobileOpen]);
+
   const logout = async () => {
     setLoggingOut(true);
     try {
@@ -111,7 +116,7 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
         </button>
       </div>
 
-      <nav className="mt-10 space-y-6 overflow-y-auto" aria-label="Navegação administrativa">
+      <nav data-admin-nav className="mt-10 space-y-6 overflow-y-auto" aria-label="Navegação administrativa">
         <div>
           <p className="px-4 pb-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/35">Dashboard</p>
           <div className="space-y-1">{dashboard.map(renderItem)}</div>

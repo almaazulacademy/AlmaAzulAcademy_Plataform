@@ -172,4 +172,44 @@ if (!database) {
     assert.equal(Number((await one(`select max_uses from public.coupons where id = $1::uuid`, [target.id])).max_uses), 3);
     assert.equal(await counted(target.id), 2);
   });
+
+  test("painel: duas edições da mesma versão — a segunda espera a trava e é recusada, sem apagar a primeira", async () => {
+    const target = await coupon(null);
+    const update = `select public.admin_update_coupon_if_unchanged($1::uuid, $2::uuid, $3::timestamptz, $4, 10, null, null, $5::integer, 'ALL_REGULAR', '{}'::uuid[], $6)`;
+    await A.query("begin");
+    await A.query(update, [ADMIN, target.id, target.updatedAt, target.code, 3, "primeira"]);
+    const second = B.query(update, [ADMIN, target.id, target.updatedAt, target.code, null, "segunda"]).then(() => "ok", (error: Error) => error.message);
+    assert.equal(await stillWaiting(second), true, "a segunda edição espera a trava do cupom");
+    await A.query("commit");
+    assert.match(await second, /COUPON_STALE/);
+    const saved = await one(`select max_uses, description from public.coupons where id = $1::uuid`, [target.id]);
+    assert.deepEqual([Number(saved.max_uses), saved.description], [3, "primeira"]);
+  });
+
+  test("painel: 16 edições simultâneas da mesma versão — exatamente uma grava e uma é auditada", async () => {
+    const target = await coupon(null);
+    const outcomes = await Promise.all(pool.map((client, index) => client.query(
+      `select public.admin_update_coupon_if_unchanged($1::uuid, $2::uuid, $3::timestamptz, $4, 10, null, null, $5::integer, 'ALL_REGULAR', '{}'::uuid[], null)`,
+      [ADMIN, target.id, target.updatedAt, target.code, index + 1],
+    ).then(() => "ok", (error: Error) => error.message)));
+    assert.equal(outcomes.filter((item) => item === "ok").length, 1, JSON.stringify(outcomes));
+    assert.ok(outcomes.filter((item) => item !== "ok").every((item) => /COUPON_STALE/.test(item)));
+    const audited = await one(`select count(*)::int as n from public.admin_audit_log where entity_id = $1::uuid and action = 'COUPON_UPDATED'`, [target.id]);
+    assert.equal(audited.n, 1);
+  });
+
+  test("painel: lock_timeout na espera pelo cupom vira 55P03 e não grava nada", async () => {
+    const target = await coupon(null);
+    await A.query("begin");
+    await A.query(`select 1 from public.coupons where id = $1::uuid for update`, [target.id]);
+    await B.query("begin");
+    await B.query("set local lock_timeout = '200ms'");
+    const failed = await B.query(`select public.admin_set_coupon_status($1::uuid, $2::uuid, 'INACTIVE', null)`, [ADMIN, target.id])
+      .then(() => null, (error: Error & { code?: string }) => error);
+    assert.equal(failed?.code, "55P03");
+    assert.match(failed?.message ?? "", /canceling statement due to lock timeout/);
+    await B.query("rollback");
+    await A.query("rollback");
+    assert.equal((await one(`select status from public.coupons where id = $1::uuid`, [target.id])).status, "ACTIVE");
+  });
 }

@@ -2,13 +2,13 @@
 
 [README](../README.md) · [Pagamentos](payments.md) · [Banco](database.md) · [Stand-by](reservation-standby.md) · [Eventos especiais](special-events.md)
 
-**Estado (12/11/2026): fase 2 (banco e regras) na `main` (PR #63); fase 3 (painel) em PR draft.** Migration `202611020001_discount_coupons.sql` **não aplicada por este trabalho** — confirmar no Supabase antes de ligar o painel. `COUPONS_ADMIN_ENABLED` e `COUPONS_CHECKOUT_ENABLED` ausentes (desligadas). O checkout público não chama nenhuma função de cupom.
+**Estado (01/12/2026): migration da fase 2 APLICADA em produção em 13/11/2026** (arquivo do commit `b07e197`, `CUPONS_POSTCHECK_OK`, reservas, pagamentos e auditoria iguais antes e depois); fase 3 (painel) homologada em ambiente isolado, em PR draft. A fase 3 traz uma migration pequena, `202612010001_coupon_update_guard.sql`, **não aplicada**. `COUPONS_ADMIN_ENABLED` e `COUPONS_CHECKOUT_ENABLED` ausentes (desligadas) e `coupon_settings.min_charge_cents` nulo. O checkout público não chama nenhuma função de cupom.
 
 | Fase | Conteúdo | Estado |
 | --- | --- | --- |
 | 1 | Diagnóstico e arquitetura | Aprovada em 02/11/2026 |
-| 2 | Banco, regras, concorrência, auditoria, diagnósticos e rollback | Na `main` desde 12/11/2026 (PR #63); migration não aplicada por este trabalho |
-| 3 | Painel: Marketing → Cupons de desconto | PR draft; `COUPONS_ADMIN_ENABLED` desligada |
+| 2 | Banco, regras, concorrência, auditoria, diagnósticos e rollback | Na `main` desde 12/11/2026 (PR #63); migration aplicada em produção em 13/11/2026 |
+| 3 | Painel: Marketing → Cupons de desconto | Homologada em ambiente isolado, PR draft; `COUPONS_ADMIN_ENABLED` desligada e `202612010001_coupon_update_guard.sql` não aplicada |
 | 4 e 5 | Checkout (campo, prévia, aplicação, remoção) e `POST /api/reservations` com cupom → InfinitePay | Pendente |
 | 5b | Relatórios (detalhe da reserva, lista, métricas) | Pendente |
 | 6 | Homologação e ativação | Pendente |
@@ -120,13 +120,13 @@ Pendência para a fase 5b: o diálogo de Stand-by do painel mostra `unitPriceCen
 
 ## Painel (fase 3): Marketing → Cupons de desconto
 
-Só existe com `COUPONS_ADMIN_ENABLED=true` (variável de servidor, valor exato `true`). Desligada: o grupo "Marketing" some do menu, as páginas respondem 404 e as rotas respondem 404 antes de olhar a sessão. A fase 3 **não traz migration**: usa só as RPCs da fase 2, que conferem o papel de novo em cada chamada.
+Só existe com `COUPONS_ADMIN_ENABLED=true` (variável de servidor, valor exato `true`). Desligada: o grupo "Marketing" some do menu, as páginas mostram "não encontrada" sem nenhum dado de cupom (o painel transmite a página em partes, então o status HTTP é 200, como no Stand-by) e as rotas respondem 404 a quem tem sessão (sem sessão, o middleware responde 401 antes). A fase 3 usa as RPCs da fase 2, que conferem o papel de novo em cada chamada, e cria uma só: a edição com versão (abaixo).
 
 | Tela | O que faz |
 | --- | --- |
 | `/admin/marketing/cupons` | Tabela com código, desconto, utilizações, limite, validade, situação e o alerta "Limite excedido" (ao lado de qualquer situação). Filtro por situação — inclusive "Com limite excedido" — e busca por código |
 | `/admin/marketing/cupons/novo` | Código (maiúsculas automáticas), 1–99%, início e término opcionais, ilimitado ou quantidade máxima, todas as regulares ou experiências específicas (eventos especiais só quando marcados), status inicial e descrição interna. Só ADMIN |
-| `/admin/marketing/cupons/[id]` | Dados, utilizações por estado, receita confirmada, descontos concedidos, valor aguardando pagamento (à parte, nunca como receita), histórico de utilizações e liberação manual com justificativa |
+| `/admin/marketing/cupons/[id]` | Dados, utilizações por estado, receita confirmada, descontos concedidos, valor aguardando pagamento (à parte, nunca como receita), histórico de utilizações em páginas de 20, com filtro por estado (os indicadores usam sempre todos os usos), e liberação manual com justificativa |
 | `/admin/marketing/cupons/[id]/editar` | Edição. Depois do 1º uso, código, percentual e experiências aparecem bloqueados com a explicação; datas, limite e descrição seguem editáveis. Só ADMIN |
 
 **Rotas** (todas `no-store`; ordem: origem → variável → sessão → papel ADMIN → id → corpo; o ator vem sempre da sessão):
@@ -134,7 +134,7 @@ Só existe com `COUPONS_ADMIN_ENABLED=true` (variável de servidor, valor exato 
 | Rota | RPC |
 | --- | --- |
 | `POST /api/admin/coupons` | `admin_create_coupon` |
-| `PATCH /api/admin/coupons/[couponId]` | `admin_get_coupon` (versão) → `admin_update_coupon` |
+| `PATCH /api/admin/coupons/[couponId]` | `admin_get_coupon` → `admin_update_coupon_if_unchanged` |
 | `POST /api/admin/coupons/[couponId]/status` | `admin_set_coupon_status` (motivo opcional, vai para a auditoria) |
 | `POST /api/admin/coupons/redemptions/[redemptionId]/release` | `admin_release_coupon_redemption` (justificativa de 3 a 500 caracteres e `confirmed: true`) |
 
@@ -142,7 +142,11 @@ As leituras (lista, detalhe, experiências) são feitas pelas páginas, no servi
 
 **Permissões.** ADMIN cria, edita, ativa, desativa e libera; OPERATOR consulta lista, detalhe e utilizações. O OPERATOR não vê os botões, é mandado de volta pelas páginas de criação e edição, recebe 403 nas rotas antes de qualquer RPC e, se a rota fosse contornada, o banco recusa (`COUPON_ADMIN_FORBIDDEN`). Instrutor não entra no painel.
 
-**Edição concorrente.** O formulário envia a versão que abriu (`expectedUpdatedAt`). Se o cupom mudou nesse meio-tempo (edição ou ativação por outra pessoa), a rota responde 409 e nada é sobrescrito. Resta uma janela de milissegundos entre a conferência e a gravação (a RPC da fase 2 não recebe a versão); nela vale a última gravação, e as duas ficam na auditoria com antes e depois. Limite, campos bloqueados e código duplicado são decididos pelo banco com o cupom travado, então nenhuma corrida fura essas regras.
+**Edição concorrente.** O formulário envia a versão que abriu (`expectedUpdatedAt`). `admin_update_coupon_if_unchanged` trava o cupom, compara a versão e só então chama `admin_update_coupon`, na mesma transação: se outra pessoa salvou ou mudou o status, responde `COUPON_STALE` (409), nada é gravado e o formulário oferece "Carregar versão atual". Conferir só no servidor não bastava: na homologação, duas edições com 0,5 s de diferença apagaram em silêncio um limite recém-gravado. O erro não usa `40001`, porque o PostgREST repete sozinho as falhas de serialização.
+
+**Espera por lock e tempo de consulta.** `55P03`, `57014` e `40P01` são cancelamentos do Postgres, que desfaz a transação: a mensagem diz que nada foi alterado. Queda de rede continua pedindo para conferir o cupom, porque ali o resultado é desconhecido.
+
+**Experiências de mesmo nome.** "Remada Sunset" existe em mais de uma base; o formulário agrupa por base e o detalhe mostra a base ao lado do título. No histórico, a base se vê na própria reserva.
 
 **Homologação.** Roteiro passo a passo em [discount-coupons-homologacao.md](discount-coupons-homologacao.md).
 
@@ -156,7 +160,13 @@ O mínimo aceito pela InfinitePay **não está confirmado** e o código não pre
 2. Gravar o valor confirmado: `update public.coupon_settings set min_charge_cents = <centavos>, updated_at = now() where singleton;`
 3. Se o mínimo for por item, revisar `coupon_price_rejection` antes de ligar o checkout.
 
-## Aplicação em produção (não antes de 08/11/2026)
+## Aplicação em produção
+
+**Fase 2: aplicada em 13/11/2026.** O roteiro abaixo fica como registro.
+
+**Função de edição da fase 3 (`202612010001_coupon_update_guard.sql`): não aplicada.** Precisa estar no banco antes de ligar `COUPONS_ADMIN_ENABLED`; sem ela, só a edição responde "Aplique a migration de cupons". Só cria uma função. `coupon_update_guard_preflight.sql` → migration em `begin;` + `set local lock_timeout = '5s';` … `commit;` → `coupon_update_guard_postcheck.sql`, com a mesma `ASSINATURA_DAS_OUTRAS_FUNCOES`. O PostgREST pode levar alguns segundos para enxergar a função; se não enxergar, `notify pgrst, 'reload schema';`. Rollback em `supabase/rollback/202612010001_coupon_update_guard.rollback.sql`, antes do da fase 2.
+
+Roteiro da fase 2:
 
 1. `supabase/diagnostics/discount_coupons_preflight.sql` → `CUPONS_PREFLIGHT_OK` precisa estar OK. Guardar `ASSINATURA_DAS_OUTRAS_FUNCOES` e `RESERVAS_POR_STATUS`.
 2. `202611020001_discount_coupons.sql` envolta em `begin;` + `set local lock_timeout = '5s';` … `commit;`.

@@ -93,7 +93,7 @@ export type AdminCouponRedemption = {
 export type AdminCouponDetail = AdminCoupon & { redemptions: AdminCouponRedemption[] };
 
 /** Uma experiência que o formulário oferece para um cupom `SELECTED`. */
-export type CouponExperienceOption = { id: string; title: string; status: string; kind: "REGULAR" | "EVENT" };
+export type CouponExperienceOption = { id: string; title: string; status: string; kind: "REGULAR" | "EVENT"; baseName: string };
 
 // --- Rótulos ------------------------------------------------------------------
 
@@ -106,12 +106,42 @@ export const COUPON_STATE_LABELS: Record<CouponState, string> = {
 };
 
 export const REDEMPTION_STATE_LABELS: Record<RedemptionState, string> = {
-  RESERVED: "Pré-reserva (aguardando pagamento)",
+  RESERVED: "Aguardando pagamento",
   CONFIRMED: "Confirmada",
   CANCELLED_AFTER_PAYMENT: "Paga e cancelada",
   RELEASED: "Liberada",
   LAPSED: "Expirada sem pagamento",
 };
+
+/**
+ * Experiências do formulário em grupos: regulares por base e, no fim, eventos
+ * especiais. O mesmo título existe em mais de uma base ("Remada Sunset"), e sem
+ * a base não dá para saber qual está sendo marcada.
+ */
+export function couponExperienceGroups(experiences: CouponExperienceOption[]) {
+  const regular = experiences.filter((item) => item.kind === "REGULAR");
+  const bases = [...new Set(regular.map((item) => item.baseName))];
+  const groups = bases.map((base) => ({ title: base ? `Regulares · ${base}` : "Experiências regulares", items: regular.filter((item) => item.baseName === base) }));
+  return [...groups, { title: "Eventos especiais", items: experiences.filter((item) => item.kind === "EVENT") }];
+}
+
+export const REDEMPTIONS_PER_PAGE = 20;
+
+/**
+ * Página do histórico, com filtro por estado ou por excesso de limite. Os
+ * indicadores e valores do cupom usam sempre todos os usos, nunca a página.
+ */
+export function redemptionsView(redemptions: AdminCouponRedemption[], params: Record<string, string | string[] | undefined>) {
+  const one = (value: string | string[] | undefined) => (Array.isArray(value) ? value[0] : value) ?? "";
+  const requested = one(params.uso);
+  const filter = requested === "OVER_LIMIT" || (REDEMPTION_STATES as readonly string[]).includes(requested) ? requested as RedemptionState | "OVER_LIMIT" : "ALL";
+  const items = filter === "ALL" ? redemptions : redemptions.filter((item) => filter === "OVER_LIMIT" ? item.overLimit : item.state === filter);
+  const pages = Math.max(1, Math.ceil(items.length / REDEMPTIONS_PER_PAGE));
+  const asked = /^[0-9]{1,6}$/.test(one(params.pagina)) ? Number(one(params.pagina)) : 1;
+  const page = Math.min(Math.max(1, asked), pages);
+  const start = (page - 1) * REDEMPTIONS_PER_PAGE;
+  return { filter, page, pages, total: items.length, first: items.length ? start + 1 : 0, rows: items.slice(start, start + REDEMPTIONS_PER_PAGE) };
+}
 
 /** "Sem prazo", "A partir de 10/11/2026", "Até 30/11/2026" ou "10/11/2026 a 30/11/2026". */
 export function couponValidityLabel(validFrom: string | null, validUntil: string | null) {
@@ -305,7 +335,7 @@ export const COUPON_STATUS_FILTERS = ["ALL", ...COUPON_STATES, "OVER_LIMIT"] as 
 export type CouponStatusFilter = (typeof COUPON_STATUS_FILTERS)[number];
 
 export const COUPON_STATUS_FILTER_LABELS: Record<CouponStatusFilter, string> = {
-  ALL: "Todos",
+  ALL: "Todas as situações",
   ACTIVE: "Ativos",
   INACTIVE: "Inativos",
   SCHEDULED: "Agendados",
@@ -426,6 +456,9 @@ export function validateCouponRelease(value: unknown): ValidationResult<{ reason
 
 // --- Erros --------------------------------------------------------------------
 
+/** O Postgres cancelou e desfez a transação: lock_timeout, statement_timeout ou deadlock. */
+const CANCELLED_PATTERN = /\b(55P03|57014|40P01)\b|canceling statement due to|deadlock detected/i;
+
 const CONNECTION_PATTERN = /fetch failed|network|ECONNREFUSED|ECONNRESET|ETIMEDOUT|ENOTFOUND|timeout|socket hang up|Failed to fetch/i;
 
 /**
@@ -439,6 +472,10 @@ export function couponPanelError(error: unknown): { status: number; message: str
     return { status: 503, message: "Os cupons ainda não estão disponíveis neste banco. Aplique a migration de cupons no Supabase." };
   }
   if (message === "ADMIN_NOT_CONFIGURED") return { status: 503, message: "O painel de cupons não está configurado neste ambiente." };
+  // Antes da conexão: o texto destes também fala em "timeout", mas aqui o resultado é certo.
+  if (CANCELLED_PATTERN.test(message)) {
+    return { status: 503, message: "O banco está ocupado com outra operação e cancelou esta. Nada foi alterado: tente de novo em instantes." };
+  }
   if (CONNECTION_PATTERN.test(message)) {
     return { status: 503, message: "Não foi possível falar com o banco agora. Recarregue a página e confira o cupom antes de tentar de novo." };
   }

@@ -9,7 +9,8 @@
  * reconciliação e cancelamento). As páginas, as rotas e o menu, que o runner do
  * Node não executa, são conferidos no código-fonte.
  *
- * Esta fase não traz migration: só usa as funções da fase 2.
+ * A única migration da fase 3 é `202612010001_coupon_update_guard.sql`, que só
+ * cria a função de edição com a versão conferida no banco.
  */
 
 import assert from "node:assert/strict";
@@ -21,6 +22,7 @@ import {
   canReleaseRedemption,
   couponFinancials,
   couponLimitLabel,
+  couponExperienceGroups,
   couponListHref,
   couponPanelError,
   couponScopeLabel,
@@ -33,6 +35,8 @@ import {
   parseAdminCouponDetail,
   parseAdminCoupons,
   parseCouponFilters,
+  REDEMPTIONS_PER_PAGE,
+  redemptionsView,
   validateCouponRelease,
   validateCouponStatusChange,
   validateCouponUpdate,
@@ -285,7 +289,7 @@ test("permissões: OPERATOR consulta; só ADMIN cria, edita, ativa e libera — 
   // E, mesmo que a rota fosse contornada, o banco recusa o OPERATOR.
   await assert.rejects(data.create(OPERATOR, { ...body(), status: "ACTIVE" } as never), /COUPON_ADMIN_FORBIDDEN/);
   await assert.rejects(data.setStatus(OPERATOR, coupon.id, "INACTIVE", null), /COUPON_ADMIN_FORBIDDEN/);
-  await assert.rejects(data.update(OPERATOR, coupon.id, { ...editBody(coupon) } as never), /COUPON_ADMIN_FORBIDDEN/);
+  await assert.rejects(data.update(OPERATOR, coupon.id, coupon.updatedAt, { ...editBody(coupon) } as never), /COUPON_ADMIN_FORBIDDEN/);
   await assert.rejects(data.release(OPERATOR, crypto.randomUUID(), "Motivo válido"), /COUPON_ADMIN_FORBIDDEN/);
   const after = await fresh(coupon.id);
   assert.deepEqual([after.status, after.description, after.updatedAt], [coupon.status, coupon.description, coupon.updatedAt], "nada mudou");
@@ -422,7 +426,7 @@ test("edição depois do uso: código, percentual e aplicabilidade bloqueados co
     assert.match(String((result.body.errors as Record<string, string>)[field]), /bloquead[oa]s? depois da primeira utilização/, field);
   }
   // O banco recusa do mesmo jeito, se a rota fosse contornada.
-  await assert.rejects(data.update(ADMIN, coupon.id, { ...editBody(current, { percentOff: 30 }) } as never), /COUPON_LOCKED_FIELDS/);
+  await assert.rejects(data.update(ADMIN, coupon.id, current.updatedAt, { ...editBody(current, { percentOff: 30 }) } as never), /COUPON_LOCKED_FIELDS/);
   assert.equal((lockedFieldErrors(current, { code: current.code, percentOff: 30, scope: current.scope, experienceIds: [] }) as Record<string, string>).percentOff, "Percentual bloqueado depois da primeira utilização.");
 
   // Limite abaixo das utilizações contadas: recusado.
@@ -437,6 +441,91 @@ test("edição depois do uso: código, percentual e aplicabilidade bloqueados co
   assert.deepEqual([current.maxUses, current.validUntil, current.description, current.code, current.percentOff], [2, "2027-03-31", "Prorrogado", coupon.code, coupon.percentOff]);
   const unlimited = await handleCouponUpdate(data, AS_ADMIN, coupon.id, editBody(current, { maxUses: null }));
   assert.equal(unlimited.status, 200);
+});
+
+test("edição concorrente: entre a conferência da rota e a gravação, o banco recusa com o cupom travado", async () => {
+  const coupon = await created({ description: "Original", maxUses: null });
+  // A leitura da rota mais lenta acontece antes de a outra pessoa gravar o limite.
+  const slow = { ...data, get: async (actor: string, id: string) => {
+    const before = await data.get(actor, id);
+    assert.equal((await handleCouponUpdate(data, AS_ADMIN, coupon.id, editBody(coupon, { maxUses: 3 }))).status, 200);
+    return before;
+  } };
+  const audited = await auditCount(coupon.id, "COUPON_UPDATED");
+  const late = await handleCouponUpdate(slow, AS_ADMIN, coupon.id, editBody(coupon, { description: "Lenta" }));
+  assert.equal(late.status, 409);
+  assert.equal(late.body.stale, true);
+  assert.match(String(late.body.message), /Nada foi salvo/);
+  const after = await fresh(coupon.id);
+  assert.deepEqual([after.maxUses, after.description], [3, "Original"], "o limite gravado não é apagado");
+  assert.equal(await auditCount(coupon.id, "COUPON_UPDATED"), audited + 1, "só a primeira gravação é auditada");
+});
+
+test("função de edição: só a service role executa; versão nula ou velha não grava; sem 40001", async () => {
+  const signature = "public.admin_update_coupon_if_unchanged(uuid,uuid,timestamptz,text,integer,date,date,integer,text,uuid[],text)";
+  for (const [role, allowed] of [["anon", false], ["authenticated", false], ["service_role", true]] as const) {
+    assert.equal((await one(`select has_function_privilege($1, $2::regprocedure, 'execute') as ok`, [role, signature])).ok, allowed, role);
+  }
+  const coupon = await created();
+  await assert.rejects(data.update(ADMIN, coupon.id, null as never, { ...editBody(coupon) } as never), /COUPON_STALE/);
+  await assert.rejects(data.update(ADMIN, crypto.randomUUID(), coupon.updatedAt, { ...editBody(coupon) } as never), /COUPON_NOT_FOUND/);
+  // O PostgREST repete sozinho uma falha de serialização: o código não pode ser esse.
+  assert.doesNotMatch(source("supabase/migrations/202612010001_coupon_update_guard.sql"), /errcode = '40001'/);
+});
+
+test("diagnóstico e rollback da função de edição: preflight, postcheck e volta ao estado anterior", async () => {
+  const other = await fullDatabase();
+  const ROLLBACK = source("supabase/rollback/202612010001_coupon_update_guard.rollback.sql");
+  const run = async (path: string) => new Map((await other.query<Row>(source(path))).rows.map((row) => [row.check_name, row]));
+  const PRE = "supabase/diagnostics/coupon_update_guard_preflight.sql";
+  const POST = "supabase/diagnostics/coupon_update_guard_postcheck.sql";
+  await other.exec(ROLLBACK);
+  const before = await run(PRE);
+  assert.equal(before.get("COUPON_GUARD_PREFLIGHT_OK")?.status, "OK", JSON.stringify([...before.values()]));
+  assert.equal((await run(POST)).get("COUPON_GUARD_POSTCHECK_OK")?.status, "FALHOU");
+  await other.exec(source("supabase/migrations/202612010001_coupon_update_guard.sql"));
+  const after = await run(POST);
+  assert.equal(after.get("COUPON_GUARD_POSTCHECK_OK")?.status, "OK", JSON.stringify([...after.values()]));
+  assert.equal(after.get("ASSINATURA_DAS_OUTRAS_FUNCOES")?.result, before.get("ASSINATURA_DAS_OUTRAS_FUNCOES")?.result);
+  await other.exec(ROLLBACK);
+  assert.equal((await run(PRE)).get("ASSINATURA_DAS_OUTRAS_FUNCOES")?.result, before.get("ASSINATURA_DAS_OUTRAS_FUNCOES")?.result);
+});
+
+test("histórico: páginas de 20 e filtro por estado; página fora do intervalo volta ao limite", () => {
+  const items = Array.from({ length: 45 }, (_, index) => ({ id: String(index), state: index % 9 === 0 ? "CANCELLED_AFTER_PAYMENT" : "CONFIRMED", overLimit: index === 44 }) as unknown as AdminCouponRedemption);
+  assert.equal(REDEMPTIONS_PER_PAGE, 20);
+  const first = redemptionsView(items, {});
+  assert.deepEqual([first.page, first.pages, first.total, first.first, first.rows.length], [1, 3, 45, 1, 20]);
+  const last = redemptionsView(items, { pagina: "3" });
+  assert.deepEqual([last.first, last.rows.length, last.rows.at(-1)?.id], [41, 5, "44"]);
+  for (const [asked, page] of [["99", 3], ["0", 1], ["-1", 1], ["abc", 1], ["1e3", 1]] as const) assert.equal(redemptionsView(items, { pagina: asked }).page, page, asked);
+  assert.equal(redemptionsView(items, { uso: "CANCELLED_AFTER_PAYMENT" }).total, 5);
+  assert.equal(redemptionsView(items, { uso: "OVER_LIMIT" }).rows[0].id, "44");
+  assert.equal(redemptionsView(items, { uso: "drop table" }).filter, "ALL");
+  assert.deepEqual([redemptionsView([], {}).first, redemptionsView([], {}).pages], [0, 1]);
+});
+
+test("erros: espera por lock, tempo de consulta e deadlock são cancelamentos certos; queda de rede não", () => {
+  for (const text of ["55P03: canceling statement due to lock timeout", "57014: canceling statement due to statement timeout", "40P01: deadlock detected"]) {
+    const mapped = couponPanelError(new Error(text));
+    assert.equal(mapped.status, 503, text);
+    assert.match(mapped.message, /Nada foi alterado/, text);
+  }
+  for (const text of ["TypeError: fetch failed", "ETIMEDOUT", "network timeout at: https://x"]) {
+    assert.doesNotMatch(couponPanelError(new Error(text)).message, /Nada foi alterado/, `${text}: o resultado é desconhecido`);
+  }
+});
+
+test("experiências de mesmo nome são separadas por base no formulário", async () => {
+  const options = await data.experiences(ADMIN);
+  const sunsets = options.filter((item) => item.title === SUNSET_CONCHA.title);
+  assert.ok(sunsets.length >= 2, "o mesmo título existe em mais de uma base");
+  assert.equal(new Set(sunsets.map((item) => item.baseName)).size, sunsets.length);
+  assert.ok(options.every((item) => item.baseName));
+  const groups = couponExperienceGroups(options);
+  assert.equal(groups.at(-1)?.title, "Eventos especiais");
+  assert.equal(groups.reduce((total, group) => total + group.items.length, 0), options.length, "nenhuma experiência some ou repete");
+  for (const group of groups) assert.equal(new Set(group.items.map((item) => item.id)).size, group.items.length);
 });
 
 test("edição concorrente: quem salva sobre uma versão velha recebe 409 e nada é sobrescrito", async () => {
@@ -713,9 +802,12 @@ test("telas: liberação pede justificativa; formulário mostra campos bloqueado
   }
 });
 
-test("a fase 3 não traz migration, não liga variável e não toca o checkout público", () => {
-  const migrations = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((file) => file.endsWith(".sql")).sort();
-  assert.equal(migrations.at(-1), "202611020001_discount_coupons.sql", "nenhuma migration depois da fase 2");
+test("a fase 3 só cria a função de edição, não liga variável e não toca o checkout público", () => {
+  const withCoupons = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((file) => file.endsWith(".sql") && /coupon/i.test(source(`supabase/migrations/${file}`)));
+  assert.deepEqual(withCoupons.sort(), ["202611020001_discount_coupons.sql", "202612010001_coupon_update_guard.sql"]);
+  const guard = source("supabase/migrations/202612010001_coupon_update_guard.sql").replace(/--[^\n]*/g, "");
+  assert.equal(guard.match(/\bcreate\b/gi)?.length, 1);
+  assert.doesNotMatch(guard, /\b(alter|drop|insert|delete|truncate|trigger)\b|update public\./i);
   const example = source(".env.example");
   assert.doesNotMatch(example, /^COUPONS_/m, "as variáveis seguem comentadas");
   assert.doesNotMatch(source("vercel.json"), /COUPON/);

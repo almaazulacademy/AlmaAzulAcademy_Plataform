@@ -3,7 +3,7 @@
  *
  * Toda decisão é do banco. Cada função entrega o ator validado pela sessão
  * administrativa às RPCs da fase 2 (`admin_list_coupons`, `admin_get_coupon`,
- * `admin_create_coupon`, `admin_update_coupon`, `admin_set_coupon_status`,
+ * `admin_create_coupon`, `admin_update_coupon_if_unchanged`, `admin_set_coupon_status`,
  * `admin_release_coupon_redemption`), que conferem o papel de novo, travam o
  * cupom e gravam a auditoria. Nada aqui lê tabela de cupom direto nem
  * registra dado pessoal em log.
@@ -82,8 +82,9 @@ export function createCouponAdminData(client: CouponAdminClient) {
       return parseAdminCoupon(await call("admin_create_coupon", { p_actor_id: actorUserId, ...couponArgs(input), p_status: input.status }));
     },
 
-    async update(actorUserId: string, couponId: string, input: Omit<CouponAdminInput, "status">): Promise<AdminCoupon | null> {
-      return parseAdminCoupon(await call("admin_update_coupon", { p_actor_id: actorUserId, p_coupon_id: couponId, ...couponArgs(input) }));
+    /** Grava só se o cupom ainda estiver na versão que o formulário abriu: o banco compara com a linha travada. */
+    async update(actorUserId: string, couponId: string, expectedUpdatedAt: string, input: Omit<CouponAdminInput, "status">): Promise<AdminCoupon | null> {
+      return parseAdminCoupon(await call("admin_update_coupon_if_unchanged", { p_actor_id: actorUserId, p_coupon_id: couponId, p_expected_updated_at: expectedUpdatedAt, ...couponArgs(input) }));
     },
 
     async setStatus(actorUserId: string, couponId: string, status: CouponStatus, reason: string | null): Promise<AdminCoupon | null> {
@@ -99,16 +100,27 @@ export function createCouponAdminData(client: CouponAdminClient) {
     /**
      * Experiências que o formulário oferece, com o tipo (regular ou evento
      * especial). A lista vem de `admin_list_experiences` (que confere o papel);
-     * o tipo, de `experiences.kind`. Sem a coluna, toda experiência é regular.
+     * o tipo e a base, de `experiences` e `bases`. Sem a coluna `kind`, toda
+     * experiência é regular.
      */
     async experiences(actorUserId: string): Promise<CouponExperienceOption[]> {
       const list = rows(await call("admin_list_experiences", { p_actor_id: actorUserId }));
       const ids = list.map((row) => String(row.id ?? "")).filter(Boolean);
       const kinds = new Map<string, "REGULAR" | "EVENT">();
+      const baseIds = new Map<string, string>();
+      const baseNames = new Map<string, string>();
       if (ids.length) {
-        const result = await client.from("experiences").select("id, kind").in("id", ids);
+        const result = await client.from("experiences").select("id, kind, base_id").in("id", ids);
         if (result.error && result.error.code !== "42703") throw failure(result.error);
-        for (const row of rows(result.data)) kinds.set(String(row.id), row.kind === "EVENT" ? "EVENT" : "REGULAR");
+        for (const row of rows(result.data)) {
+          kinds.set(String(row.id), row.kind === "EVENT" ? "EVENT" : "REGULAR");
+          if (row.base_id) baseIds.set(String(row.id), String(row.base_id));
+        }
+      }
+      if (baseIds.size) {
+        const result = await client.from("bases").select("id, name").in("id", [...new Set(baseIds.values())]);
+        if (result.error) throw failure(result.error);
+        for (const row of rows(result.data)) baseNames.set(String(row.id), String(row.name ?? ""));
       }
       return list
         .filter((row) => typeof row.id === "string" && row.id)
@@ -117,6 +129,7 @@ export function createCouponAdminData(client: CouponAdminClient) {
           title: String(row.title ?? ""),
           status: String(row.status ?? ""),
           kind: kinds.get(String(row.id)) ?? "REGULAR",
+          baseName: baseNames.get(baseIds.get(String(row.id)) ?? "") ?? "",
         }));
     },
   };
@@ -134,7 +147,8 @@ function invalid(errors: Record<string, string>): CouponRouteResponse {
 
 function refused(error: unknown): CouponRouteResponse {
   const mapped = couponPanelError(error);
-  return { status: mapped.status, body: { message: mapped.message, ...(mapped.field ? { errors: { [mapped.field]: mapped.message } } : {}) } };
+  const stale = error instanceof Error && /\bCOUPON_STALE\b/.test(error.message);
+  return { status: mapped.status, body: { message: mapped.message, ...(stale ? { stale: true } : {}), ...(mapped.field ? { errors: { [mapped.field]: mapped.message } } : {}) } };
 }
 
 /**
@@ -154,10 +168,10 @@ export async function handleCouponCreate(data: CouponAdminData, actor: { userId:
 }
 
 /**
- * Edição. Antes de gravar confere a versão que o formulário abriu: se outra
- * pessoa salvou nesse meio-tempo, recusa com 409 em vez de sobrescrever. Os
- * campos bloqueados saem com mensagem por campo; o banco confere tudo de novo
- * com o cupom travado.
+ * Edição. Se outra pessoa salvou depois que o formulário abriu, recusa com 409
+ * em vez de sobrescrever. A conferência daqui só antecipa a recusa; quem decide
+ * é o banco, que compara a versão com o cupom travado. Os campos bloqueados
+ * saem com mensagem por campo.
  */
 export async function handleCouponUpdate(data: CouponAdminData, actor: { userId: string; role: string }, couponId: string, body: unknown): Promise<CouponRouteResponse> {
   if (!canManageCoupons(actor.role)) return FORBIDDEN;
@@ -168,7 +182,7 @@ export async function handleCouponUpdate(data: CouponAdminData, actor: { userId:
     const current = await data.get(actor.userId, couponId);
     if (!current) return { status: 404, body: { message: "Cupom não encontrado." } };
     if (current.updatedAt !== input.expectedUpdatedAt) {
-      return { status: 409, body: { message: "Este cupom foi alterado por outra pessoa enquanto você editava. Recarregue a página para ver a versão atual.", stale: true } };
+      return refused(new Error("COUPON_STALE"));
     }
     const locked = lockedFieldErrors(current, input);
     if (Object.keys(locked).length) {
@@ -184,7 +198,7 @@ export async function handleCouponUpdate(data: CouponAdminData, actor: { userId:
       experienceIds: input.experienceIds,
       description: input.description,
     };
-    const coupon = await data.update(actor.userId, couponId, fields);
+    const coupon = await data.update(actor.userId, couponId, input.expectedUpdatedAt, fields);
     return { status: 200, body: { coupon, message: `Cupom ${fields.code} atualizado.` } };
   } catch (error) {
     return refused(error);

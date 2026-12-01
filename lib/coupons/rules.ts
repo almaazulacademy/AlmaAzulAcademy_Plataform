@@ -135,6 +135,7 @@ const ADMIN_ERROR_MESSAGES: Record<string, { status: number; message: string; fi
   COUPON_INVALID_STATUS: { status: 400, message: "Status inválido.", field: "status" },
   COUPON_INVALID_DESCRIPTION: { status: 400, message: "A descrição aceita até 500 caracteres.", field: "description" },
   COUPON_LOCKED_FIELDS: { status: 409, message: "Este cupom já foi utilizado: código, percentual e aplicabilidade não podem mais mudar." },
+  COUPON_STALE: { status: 409, message: "Este cupom foi alterado por outra pessoa enquanto você editava. Nada foi salvo: carregue a versão atual e refaça a alteração." },
   COUPON_LIMIT_BELOW_USAGE: { status: 409, message: "O limite não pode ser reduzido abaixo das utilizações já reservadas ou confirmadas.", field: "maxUses" },
   COUPON_NOT_FOUND: { status: 404, message: "Cupom não encontrado." },
   COUPON_REDEMPTION_NOT_FOUND: { status: 404, message: "Utilização não encontrada." },
