@@ -6,6 +6,47 @@
 - **ADMIN altera, OPERATOR consulta**, conferido na tela, nas rotas e no banco. Edição sobre versão velha é recusada (409).
 - **Nada ligado**: `COUPONS_ADMIN_ENABLED` desligada esconde o menu e responde 404 nas páginas e rotas. Sem migration nova; checkout público sem mudança. Detalhes em [docs/discount-coupons.md](docs/discount-coupons.md).
 
+## ESSÊNCIA — programação de 23/11
+
+- Novo horário de 17h15 a 20h30, com tolerância de chegada até 17h30. Às 18h30, Superioga e dinâmica opcional do Instituto Equilibraí com Fernanda Garcia acontecem em paralelo. O lanche e os atendimentos começam às 19h30.
+- SQLs de diagnóstico, atualização auditada e reversão para a sessão existente com reservas abertas.
+
+## ESSÊNCIA — ajustes da página publicada
+
+- Revisão da apresentação, da remada e da orientação durante a atividade de educação ambiental. Identificação de Nutre - DF e foto original da 1ª edição na programação. O logo do Cure-se Bem aparece no seu próprio card, e Fernanda Garcia é identificada por nome e função.
+- SQL auditado para corrigir a edição publicada com a sessão fechada. Inclui preflight, postcheck e reversão.
+
+## ESSÊNCIA — 2ª edição: scripts de publicação e abertura (não executados)
+
+- **`pnpm events:edition-launch-sql <slug>`** (genérico): gera, de uma edição registrada, a **publicação com vendas bloqueadas** (preflight, script, postcheck, conferência como `anon`, desfazer) e a **abertura das vendas** (preflight, script, postcheck, desfazer).
+- Publicação: rascunho → publicada pela RPC do painel, sessão continua `CLOSED` e "Reservas abrem em breve" continua ativo. Abertura: tira o "em breve" só desta edição e abre só a sessão dela (mesmos início, duração, preço e vagas). Ambas exigem o estado exato anterior, travam as linhas, conferem o resultado na própria transação e recusam se rodadas duas vezes ou fora de ordem.
+- Nenhum script mexe no interruptor de publicação, em variáveis, reservas, pagamentos, lista de espera, turmas regulares ou na 1ª edição. Os desfazer nunca apagam nada e recusam quando já existe reserva ou inscrição.
+- Gerados para `essencia-lua-cheia` e testados num banco PGlite montado como produção. Nada executado em produção.
+
+## ESSÊNCIA — 2ª edição (23/11/2026)
+
+- **Identidade oficial** do rascunho: “ESSÊNCIA — Corpo, Mente e Natureza”. Subtítulo “Celebração da Lua Cheia” e chamada “Especial de Confraternização de Fim de Ano!”. A correção editorial tem preflight, postcheck e reversão próprios.
+- **Versão definitiva** da edição `essencia-lua-cheia`: segunda, 23/11/2026, das 16h30 às 20h (210 min), R$ 160, 24 vagas, até 6 por pedido, tolerância até 16h50, cancelamento até 21/11/2026 às 12h00, crianças acompanhadas (mesmo ingresso, contam nas vagas), "Reservas abrem em breve". Lanche da NutreDF incluso; sem drink e sem música.
+- **Atividades simultâneas** (`program.items[].parallel`, genérico): cartões lado a lado no computador e empilhados no celular, com o selo "Acontecem ao mesmo tempo"; no e-mail e no resumo antes do pagamento, numa linha só. Usado das 19h às 20h: massagem e reflexologia com o Cure-se Bem e Educação Ambiental com Fernanda Garcia.
+- **Preflight do cadastro**: novo ponto de atenção `TURMAS_REGULARES_SOBREPOSTAS` (turmas regulares da mesma base com horário sobreposto). Só informa.
+- **Fotos**: drone noturno do Cápsula na reserva, drone na hora azul no lanche, mata de galeria do Córrego do Torto na Educação Ambiental; saem as do drink e da música. Scripts de cadastro regenerados e **não executados**. Sem migration, sem dado gravado, sem variável.
+
+## ESSÊNCIA — 2ª edição · Celebração da Lua Cheia (conteúdo, não cadastrado)
+
+- **Edição `essencia-lua-cheia`** no registro: 24/11/2026 às 15h, R$ 150, 24 vagas, até 6 por pedido, chegada com tolerância até 15h15, cancelamento até 22/11/2026 às 12h00, "Reservas abrem em breve". Sem alimentação; drink de cortesia (com ou sem álcool) no e-mail e em destaque.
+- **Visual**: campos opcionais `theme: "dusk"` (da tarde à noite, sem cor nova), `spotlight` (bloco de destaque) e `program.imageShape: "portrait"`. Sem eles, a página não muda — a 1ª edição segue igual.
+- **Fotos** otimizadas em WebP, sem metadados, as da 1ª edição legendadas e sem ampliação; logos oficiais da 1ª edição.
+- **Prévia** em `/eventos/demonstracao/essencia-lua-cheia`; e-mails com `pnpm email:preview:edicao essencia-lua-cheia`; scripts de cadastro gerados e **não executados**.
+- Sem migration, sem dado gravado, sem variável. Detalhes em [docs/special-events.md](docs/special-events.md#essência--experiência-relax--celebração-da-lua-cheia-2ª-edição).
+
+## Eventos especiais — infraestrutura para várias edições
+
+- **E-mail do ingresso genérico**: as orientações e os benefícios entram com o título do próprio conteúdo (`emailInfoItems`); alimentação deixou de ser obrigatória. Seguem exigidos: programação, chegada, prazo de cancelamento, "o que levar", segurança e a política. Campo opcional `info.items[].email` para incluir (ou tirar) um item do e-mail. Na 1ª edição, só o título da seção do lanche muda ("Alimentação inclusa", o mesmo da página).
+- **"Reservas abrem em breve" por edição**: `event.reservation.comingSoon` (ausente = como antes). Fecha a venda daquela edição em todos os caminhos — página, card, destaque da home, `/reservar`, `POST /api/reservations`, lista de espera e aviso de vaga —, mesmo com `EVENT_BOOKING_OPEN` ligada e a sessão aberta. As variáveis globais não mudaram.
+- **Registro de edições** (`lib/events/editions.ts`): prévia por slug em `/eventos/demonstracao/<slug>` e scripts de cadastro gerados por `pnpm events:edition-sql <slug>`, com o interruptor ligado (exigem a migration `202610310004`, conteúdo "em breve", slug livre e nenhuma sessão de evento duplicada; a edição nasce em rascunho, fechada e fora das leituras públicas). Os scripts históricos da 1ª edição não mudam.
+- **Legendas das fotos**: o `credit` das imagens do Hero, da apresentação e da programação aparece por cima da foto, só quando existe.
+- Sem migration, sem dado gravado, nenhum arquivo de cupons. Detalhes em [docs/special-events.md](docs/special-events.md#várias-edições).
+
 ## Testes — roteiros do ESSÊNCIA independentes da data
 
 - Os testes dos roteiros do ESSÊNCIA (cadastro, atualização editorial, publicação, ajuste com o evento publicado e colunas legadas) rodam com um relógio controlado que começa em 31/10/2026, 12h em Brasília, e anda normalmente. Desde 07/11 eles falhavam porque o banco recusa sessão no passado (`SESSION_MUST_BE_FUTURE`).

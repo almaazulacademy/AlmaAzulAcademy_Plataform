@@ -3,8 +3,9 @@
  * reagendamento.
  *
  * O conteúdo vem do `editorial_content` do evento (bloco `event`): programação,
- * chegada, o que levar, segurança, alimentação, clima e política de
- * cancelamento — nada do ESSÊNCIA fica fixo aqui. Data, horário, código,
+ * chegada, as orientações e os benefícios da edição (com os títulos do próprio
+ * conteúdo, `emailInfoItems`) e a política de cancelamento — nada de uma
+ * edição fica fixo aqui. Data, horário, código,
  * participantes, local e QR vêm da reserva, como nos e-mails das experiências.
  *
  * A moldura, os cartões e o envio (fila, idempotência, tentativas e
@@ -15,8 +16,9 @@
  */
 
 import { infoParagraphs, type EventContent } from "../events/editorial.ts";
+import { emailInfoItems } from "../events/email-readiness.ts";
 import { arrivalMatchesSession, clockText, deadlineShortText, sessionStartClock } from "../events/policy.ts";
-import { programItemTime } from "../events/presentation.ts";
+import { programItemTime, programParallelText } from "../events/presentation.ts";
 import { checkinQrImageUrl, checkinUrl } from "../checkin/token.ts";
 import { CONTACT_EMAIL, INSTAGRAM_HANDLE } from "../contact.ts";
 import { formatSessionDate } from "../sessions/date-time.ts";
@@ -73,7 +75,9 @@ function info(content: EventContent, id: string) {
 function programLines(content: EventContent) {
   return content.program.items.map((item) => {
     const hosts = item.hosts.length ? ` (com ${item.hosts.length === 1 ? item.hosts[0] : `${item.hosts.slice(0, -1).join(", ")} e ${item.hosts[item.hosts.length - 1]}`})` : "";
-    return `${programItemTime(item)} — ${item.title}${hosts}`;
+    // Atividades simultâneas ficam na mesma linha: são um momento, não horários seguidos.
+    const parallel = programParallelText(item);
+    return `${programItemTime(item)} — ${item.title}${hosts}${parallel ? `. Ao mesmo tempo: ${parallel}.` : ""}`;
   });
 }
 
@@ -159,10 +163,7 @@ function paragraphsHtml(lines: string[]) {
 function eventSections(content: EventContent, options: { cancellation: boolean }) {
   const sections: Array<{ title: string; lines: string[]; list?: boolean }> = [
     { title: "Programação", lines: programLines(content), list: true },
-    { title: "O que levar", lines: info(content, "o-que-levar") },
-    { title: "Segurança durante a remada", lines: info(content, "seguranca") },
-    { title: "Lanche incluso", lines: info(content, "alimentacao") },
-    { title: "Condições climáticas", lines: info(content, "clima") },
+    ...emailInfoItems(content).map((item) => ({ title: item.title, lines: infoParagraphs(item.body) })),
   ];
   if (options.cancellation) {
     const deadline = content.cancellation ? [`Prazo: ${deadlineShortText(content.cancellation.deadline)}.`] : [];

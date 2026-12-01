@@ -36,6 +36,101 @@ Eventos especiais são experiências realizadas em datas específicas, muitas ve
 
 **Não existe um segundo sistema de reservas.** Um evento é uma linha de `experiences` com `kind = 'EVENT'` e uma sessão por edição. Vagas, pré-reserva, pagamento pela InfinitePay, confirmação, e-mail, planilha, check-in, Stand-by e lista de espera são os de sempre.
 
+## Várias edições
+
+Infraestrutura preparada para a 2ª edição do ESSÊNCIA e as próximas (PR A, sem migration e sem dado gravado). Uma edição nova é um arquivo de conteúdo em `lib/events/fixtures/` (um `EventEdition`, `lib/events/edition.ts`) registrado em `lib/events/editions.ts`. Com isso, sem cadastrar nada:
+
+| Para | Como |
+| --- | --- |
+| Ver a página | `/eventos/demonstracao/<slug>` (só dev e Preview; sem banco, sem checkout). A listagem `/eventos/demonstracao` mostra todas as edições registradas |
+| Validar | `editionErrors`: slug (minúsculas e hífens, nunca `demonstracao`), título, resumo, base, início ISO com deslocamento, duração, preço, capacidade (1–500), máximo por pedido ≤ capacidade, chegada igual ao início, prazo de cancelamento antes do início, conteúdo válido. O registro recusa slug repetido |
+| Gerar o cadastro | `pnpm events:edition-sql <slug>` → `supabase/diagnostics/evento_<slug>_cadastro_{preflight,postcheck}.sql`, `supabase/maintenance/evento_<slug>_cadastro.sql`, `supabase/rollback/evento_<slug>_cadastro.rollback.sql`. Nada é executado: o SQL é rodado à mão, com autorização |
+| Gerar a publicação e a abertura | `pnpm events:edition-launch-sql <slug>` → `evento_<slug>_publicacao{_preflight,,_postcheck,_anon_check}.sql` e `evento_<slug>_abertura{_preflight,,_postcheck}.sql`, com os desfazer em `supabase/rollback/`. Publicação: rascunho → publicada, sessão segue `CLOSED`, "em breve" segue ativo. Abertura: sai o "em breve" **só desta edição** e a sessão abre. Pelas RPCs do painel, numa transação, com estado anterior exigido; nunca mexem no interruptor, em variáveis, reservas, pagamentos ou outras edições; os desfazer recusam se houver reserva ou inscrição |
+
+A 1ª edição está no registro com `registered: true` (cadastrada em 31/10/2026): a prévia funciona e o gerador recusa um novo cadastro dela. Os scripts `essencia_*` ficam como estão, como histórico.
+
+**Por que o gerador aceita o interruptor ligado.** O roteiro da 1ª edição exigia o interruptor desligado porque, antes da `202610310004`, era a única garantia de que nada do evento ficaria público durante o cadastro. Com a 1ª edição no ar o interruptor fica ligado, e a garantia vem do que o cadastro confere — na transação, desfazendo tudo se algo falhar: a `202610310004` aplicada (políticas restritivas, leituras e gatilhos de reserva e lista); edição em `DRAFT`, sessão `CLOSED`, `active = false`; conteúdo com `event.reservation.comingSoon = true`; e, depois de criar, nenhuma leitura pública (`list_public_events`, `get_public_event`, `list_public_event_sessions`) devolvendo a edição. Contra duplicidade: slug livre e nenhuma sessão de evento na mesma base com o mesmo início. O preflight e o postcheck guardam a impressão das outras edições (`OUTROS_EVENTOS`), que precisa sair igual.
+
+### "Reservas abrem em breve" por edição
+
+`EVENT_BOOKING_OPEN` vale para todos os eventos e está ligada em Production. Sem outra regra, uma edição nova publicada com a sessão fechada mostraria "Reservas encerradas". `event.reservation.comingSoon: true` no conteúdo deixa **só aquela edição** em "Reservas abrem em breve", e a regra é a mesma no servidor:
+
+| Caminho | Com a edição em breve |
+| --- | --- |
+| Página, card de `/eventos`, destaque da home | Selo e botão "Reservas abrem em breve" (`eventSalesOpen`), com a sessão aberta ou fechada |
+| `/reservar/[sessionId]` | "Reservas ainda não abertas", sem formulário |
+| `POST /api/reservations` | `409 EVENT_BOOKING_CLOSED` antes da pré-reserva — o conteúdo é lido do banco (`loadSessionBookingRules`), nunca do navegador; conteúdo inválido com o campo também fica fechado |
+| Lista de espera | Inscrição recusada (`SESSION_UNAVAILABLE`), página da lista "indisponível" |
+| Aviso de vaga | Não sai (`EVENT_SALES_CLOSED`) |
+
+Esgotado continua "Esgotado"; realizado continua "Evento realizado" (nunca "em breve"). Sem o campo, tudo como antes — inclusive "Reservas encerradas" para sessão fechada com a venda ligada. Abrir a venda da edição é um passo explícito: `comingSoon` passa a `false` no conteúdo (atualização editorial) e a sessão é aberta no painel.
+
+### E-mail do ingresso
+
+As seções vêm do conteúdo (`emailInfoItems`, `lib/events/email-readiness.ts`), na ordem dele e com os títulos dele: entram `o-que-levar`, `seguranca`, `alimentacao` e `clima` quando existem, e qualquer outro item com `email: true` (um brinde, por exemplo); `email: false` tira um item. A chegada fica nas linhas do resumo e a política no fim. Exigidos para vender: programação, `arrival`, `cancellation`, `o-que-levar`, `seguranca` e `cancelamento`. **Alimentação deixou de ser exigida.** Para a 1ª edição as seções e os textos são os mesmos; só o título da seção do lanche passou de "Lanche incluso" (fixo no código) para "Alimentação inclusa" (o do conteúdo, o mesmo da página).
+
+### Legendas das fotos
+
+O `credit` das imagens do Hero (celular e computador), da apresentação e da programação aparece por cima da foto, no canto, dentro de um `<figure>`/`<figcaption>`: sem crédito, nada é desenhado e o layout não muda. A foto de fundo da reserva é decorativa e não leva legenda. Uso previsto: "Registro da 1ª edição do ESSÊNCIA · 07/11/2026".
+
+Testes: `tests/special-events-editions.test.ts`.
+
+### Atmosfera, destaque e fotos verticais (opcionais)
+
+Campos opcionais do bloco `event`, para uma edição ter identidade própria sem código novo. Sem eles, a página é a de sempre (a da 1ª edição):
+
+| Campo | Efeito |
+| --- | --- |
+| `theme: "dusk"` | Da luz quente da tarde ao azul profundo da noite: apresentação e programação em degradê (tons de `night`, `ember` e `lake`, sem cor nova), informações e reserva em azul-noite. Na linha do tempo, o marcador vai do âmbar do sol ao branco da Lua cheia, crescendo a cada atividade |
+| `spotlight` | Bloco de destaque entre a programação e o que está incluso: `eyebrow`, `title`, `paragraphs[]`, `note` e `image` (com legenda). Ex.: o drink de cortesia |
+| `program.imageShape: "portrait"` | Fotos da programação em 4:5, com largura máxima de 28 rem — para fotos verticais ou pequenas (nunca ampliadas a tela cheia) |
+| `program.items[].parallel` | Atividades **simultâneas** num mesmo momento (duas ou mais, cada uma com `title`, `description`, `hosts` e `image`): cartões lado a lado no computador, empilhados no celular, com o selo "Acontecem ao mesmo tempo · <horário>". No e-mail e no resumo antes do pagamento, o momento fica numa linha só ("Ao mesmo tempo: A; B"). Com uma só atividade, o validador recusa |
+
+Tema ou formato desconhecido é recusado pelo validador. Com quatro parceiros ou menos, a grade fica com quatro colunas.
+
+## ESSÊNCIA — Corpo, Mente e Natureza (2ª edição)
+
+Edição `essencia-lua-cheia`, em `lib/events/fixtures/essencia-lua-cheia.ts`, registrada em `lib/events/editions.ts`. Versão definitiva aprovada em 14/11/2026 (PR C, #68, com os ajustes finais de identidade e da Educação Ambiental), sobre o conteúdo do PR B (#67). **Publicada com reservas abertas**. A mudança de horário usa os scripts específicos para a sessão existente. Prévia em `/eventos/demonstracao/essencia-lua-cheia` (dev e Preview).
+
+| Item | Valor |
+| --- | --- |
+| Identidade | ESSÊNCIA — Corpo, Mente e Natureza. Subtítulo “Celebração da Lua Cheia” e chamada “Especial de Confraternização de Fim de Ano!”. |
+| Data e horário | Segunda, 23/11/2026, das 17h15 às 20h30 em Brasília — `2026-11-23T20:15:00.000Z`, 195 min |
+| Ingresso, vagas, pedido | R$ 160 (16000 centavos), 24 vagas, até 6 por pedido. Crianças pagam o mesmo e contam nas vagas |
+| Chegada | Recepção às 17h15, tolerância até 17h30 (`arrival`) e remada às 17h30 |
+| Cancelamento | Até 21/11/2026 às 12h00 de Brasília (`2026-11-21T12:00:00-03:00`): crédito ou reembolso pelo atendimento da equipe (manual) |
+| Reservas | Sessão `OPEN`, com `comingSoon: false` em produção. Lista de espera desligada |
+| Alimentação | Lanche saudável da Nutre - DF às 19h30, incluso (texto `alimentacao`). Sem drink, sem música na programação |
+| Visual | `theme: "dusk"`, `program.imageShape: "portrait"`, sem `spotlight` |
+
+Programação: 17h15 Recepção e acolhimento · 17h30 Remada Alma Azul · 18h30 Superioga com Rapha Dantas e dinâmica educativa opcional com Instituto Equilibraí e Fernanda Garcia, em paralelo · 19h30 Lanche saudável com Nutre - DF e início dos atendimentos do Cure-se Bem · 20h30 Encerramento.
+
+Informações: chegada; o que levar (roupas que possam molhar, muda de roupa, toalha, tapete, água, repelente, agasalho); participação de crianças (só com responsável, mesmo ingresso, contam nas 24 vagas, colete adequado obrigatório; nenhuma idade mínima definida); segurança na remada; lanche; clima (o evento inteiro é reagendado, sem versão parcial); cancelamento. O e-mail traz programação, o que levar, crianças (`email: true`), segurança, lanche, clima e a política.
+
+**Fotos** (`public/images/eventos/essencia-lua-cheia/`, WebP sem metadados, nenhuma ampliada):
+
+| Arquivo | Origem | Uso | Legenda |
+| --- | --- | --- | --- |
+| `hero-lua-desktop.webp` (2400×1350), `hero-lua-mobile.webp` (1080×1920) | `Capsula + Alma Azul/LUA CHEIA/IMG_3420.jpg` | Hero e card (mantida após comparação com os drones de 13/11) | Remada da Lua Cheia · Alma Azul Academy |
+| `apresentacao-capsula-entardecer.webp` | `FOTOS CAPSULA/CAPSULA BAR/DSC00390.jpg` | Apresentação | — |
+| `recepcao-deck-lago.webp` | `FOTOS CAPSULA/CAPSULA BAR/DSC00153.jpg` | 17h15 | — |
+| `remada-entardecer.webp` | `SUNSET/IMG_8245.heic` | 17h30 | Remada Sunset · Alma Azul Academy |
+| `superioga-1a-edicao.webp` (720×900) | `EVENTOS/ESSENCIA/ESSENCIA 07:11/WhatsApp Image 2026-11-07 at 09.40.21.jpeg` | 18h30 | Registro da 1ª edição do ESSÊNCIA · 07/11/2026 |
+| `lanche-1a-edicao.webp` (1200×1600) | `ESSENCIA 07:11/WhatsApp Image 2026-11-13 at 13.57.51.jpeg` | 19h30. Mesas com alimentos e participantes em prática de yoga | Registro da 1ª edição do ESSÊNCIA · 07/11/2026 |
+| `bem-estar-1a-edicao.webp` (720×900) | `…/WhatsApp Image 2026-11-07 at 09.40.21 (2).jpeg` | Massagem e Reflexologia | Registro da 1ª edição do ESSÊNCIA · 07/11/2026 |
+| `educacao-ambiental-cerrado.webp` (1400×1050) | `Alma Azul Midias/Imagens BSB/Base Lago Norte/Imersao Paranoa/DJI_20261102134256_0095_D.JPG` (recorte sem canoas) | Educação Ambiental | Córrego do Torto · Cerrado do Distrito Federal |
+| `reserva-capsula-noite.webp` (2400×1350) | `FOTOS CAPSULA DRONE /DJI_20261113225235_0235_D.JPG` | Fundo da reserva | — |
+
+Parceiros: Alma Azul Academy, Cure-se Bem, Cápsula Bar, Rapha Dantas / Superioga, Nutre - DF e Instituto Equilibraí, com crédito a Fernanda Garcia na dinâmica educativa.
+
+**E-mail**: `pnpm email:preview:edicao essencia-lua-cheia` gera `.preview/evento-essencia-lua-cheia-*.{html,txt}` (só arquivos; o script não envia).
+
+**Cadastro (não executado)**: `pnpm events:edition-sql essencia-lua-cheia` gera os quatro scripts `evento_essencia_lua_cheia_cadastro*`; o teste confere que são os gerados e os roda num banco montado como produção. O preflight lista, como **ATENÇÃO** informativa, turmas regulares na mesma base com horário sobreposto ao do evento (`TURMAS_REGULARES_SOBREPOSTAS`); nada é alterado. Procedimento e checklist: [essencia-lua-cheia-lancamento.md](essencia-lua-cheia-lancamento.md).
+
+**Publicação e abertura (não executadas)**: `pnpm events:edition-launch-sql essencia-lua-cheia` gera os nove scripts `evento_essencia_lua_cheia_publicacao*` e `evento_essencia_lua_cheia_abertura*`; o teste `tests/special-events-edition-launch.test.ts` confere que são os gerados e roda a sequência inteira (cadastro → publicação → abertura → desfazer, com duplicadas e fora de ordem recusadas) num banco montado como produção.
+
+Testes: `tests/special-events-essencia-lua-cheia.test.ts`.
+
 ## Fases
 
 | Fase | O que entrega | Estado |
@@ -231,10 +326,10 @@ O documento é o mesmo das experiências (versão 1, que o banco exige para publ
 | `program.items[]` | `time` (HH:MM, em ordem), `title`, `description`, `hosts[]`, `note`, `image` |
 | `included.items[]` | O que o ingresso inclui |
 | `partners.items[]` | `name`, `role` (nas palavras da organização), `logo` opcional |
-| `info.items[]` | `id` (âncora `#info-<id>`), `title`, `body` (parágrafos separados por linha em branco); sem texto confirmado ficam `pending` e **só aparecem na prévia** |
+| `info.items[]` | `id` (âncora `#info-<id>`), `title`, `body` (parágrafos separados por linha em branco); sem texto confirmado ficam `pending` e **só aparecem na prévia**; `email` opcional ([e-mail do ingresso](#e-mail-do-ingresso)) |
 | `arrival` | `startTime` e `toleranceUntil` (HH:MM, Brasília). O texto `chegada` precisa citar os dois horários |
 | `cancellation` | `deadline` (ISO 8601 **com deslocamento**), `timeZone` (`America/Sao_Paulo`) e `summary`. O texto `cancelamento` precisa citar o mesmo dia e hora |
-| `reservation` | Título, texto do botão e foto de fundo |
+| `reservation` | Título, texto do botão e foto de fundo; `maxPerOrder`, `notice` e `comingSoon` ("Reservas abrem em breve" desta edição, [ver acima](#reservas-abrem-em-breve-por-edição)) |
 
 Evento publicado sem o bloco completo não aparece no site. O conteúdo do ESSÊNCIA está em `lib/events/fixtures/essencia.ts`, no formato exato do banco, para ser cadastrado na fase de lançamento.
 

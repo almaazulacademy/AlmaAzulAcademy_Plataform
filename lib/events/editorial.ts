@@ -26,6 +26,14 @@ import {
   type EventCancellation,
 } from "./policy.ts";
 
+/** Uma atividade que acontece ao mesmo tempo que outras, dentro de um momento da programação. */
+export type EventProgramActivity = {
+  title: string;
+  description: string;
+  hosts: string[];
+  image: EditorialImage | null;
+};
+
 export type EventProgramItem = {
   /** "05:30", no horário de Brasília. Opcional quando há `timeLabel`. */
   time: string | null;
@@ -38,6 +46,11 @@ export type EventProgramItem = {
   /** Observação curta em destaque, ex.: "Não é necessário ter experiência prévia." */
   note: string | null;
   image: EditorialImage | null;
+  /**
+   * Atividades simultâneas neste momento (duas ou mais), cada uma com título,
+   * descrição, responsáveis e foto. Vazio: um momento comum, como antes.
+   */
+  parallel: EventProgramActivity[];
 };
 
 export type EventPartner = {
@@ -55,9 +68,32 @@ export type EventInfoItem = {
   body: string | null;
   /** Texto ainda não confirmado pela equipe: nunca aparece num evento publicado. */
   pending: boolean;
+  /**
+   * Entra no e-mail do ingresso? `null` (o padrão) segue o `id`: as
+   * orientações de `EVENT_EMAIL_DEFAULT_INFO_IDS` entram, as outras não.
+   * `true`/`false` decidem por item — um benefício próprio da edição (ex.:
+   * um brinde) entra com `email: true`.
+   */
+  email: boolean | null;
 };
 
+/** Atmosferas visuais da página do evento. Sem tema, a de sempre (noite). */
+export const EVENT_THEMES = ["dusk"] as const;
+export type EventTheme = (typeof EVENT_THEMES)[number];
+
+/** Formato das fotos da programação: sem ele, horizontal (4:3). */
+export const PROGRAM_IMAGE_SHAPES = ["portrait"] as const;
+export type ProgramImageShape = (typeof PROGRAM_IMAGE_SHAPES)[number];
+
+/** Bloco de destaque opcional, entre a programação e o que está incluso (ex.: um brinde da edição). */
+export type EventSpotlight = { eyebrow: string; title: string; paragraphs: string[]; note: string | null; image: EditorialImage | null };
+
 export type EventContent = {
+  /**
+   * Atmosfera da página. `dusk`: da luz quente da tarde ao azul profundo da
+   * noite, ao longo das seções. Ausente: o visual de sempre.
+   */
+  theme: EventTheme | null;
   badge: string;
   subtitle: string;
   tagline: string;
@@ -69,7 +105,9 @@ export type EventContent = {
   /** Foto do card na listagem; sem ela, usa a do Hero. */
   cardImage: EditorialImage | null;
   intro: { eyebrow: string; title: string; paragraphs: string[]; image: EditorialImage | null };
-  program: { eyebrow: string; title: string; items: EventProgramItem[] };
+  program: { eyebrow: string; title: string; items: EventProgramItem[]; imageShape: ProgramImageShape | null };
+  /** Destaque opcional (título, parágrafos, observação e foto). */
+  spotlight: EventSpotlight | null;
   included: { eyebrow: string; title: string; description: string | null; items: string[] };
   partners: { eyebrow: string; title: string; items: EventPartner[] };
   info: { eyebrow: string; title: string; items: EventInfoItem[] };
@@ -89,6 +127,14 @@ export type EventContent = {
      * Opcional: sem ela, o resumo não mostra aviso nenhum.
      */
     notice: string | null;
+    /**
+     * Edição publicada com as reservas ainda não abertas ("Reservas abrem em
+     * breve"), independentemente de `EVENT_BOOKING_OPEN`, que vale para todos
+     * os eventos. Fecha a venda desta edição em todos os caminhos — página,
+     * `/reservar`, `POST /api/reservations`, lista de espera e aviso de vaga.
+     * Ausente: `false`, o comportamento anterior.
+     */
+    comingSoon: boolean;
   };
 };
 
@@ -147,6 +193,14 @@ export function parseEventContent(value: unknown): { content: EventContent | nul
     const time = text(item.time) || null;
     const timeLabel = text(item.timeLabel) || null;
     if (time ? !TIME.test(time) : !timeLabel) errors.push(`Horário ${index + 1} da programação deve ser HH:MM.`);
+    if (item.parallel !== undefined && !Array.isArray(item.parallel)) errors.push(`As atividades simultâneas da atividade ${index + 1} devem ser uma lista.`);
+    const parallel = list(item.parallel).map((activity, position): EventProgramActivity => ({
+      title: need(text(activity.title), `Título da atividade simultânea ${position + 1} do momento ${index + 1}`),
+      description: need(text(activity.description), `Descrição da atividade simultânea ${position + 1} do momento ${index + 1}`),
+      hosts: texts(activity.hosts),
+      image: image(activity.image),
+    }));
+    if (parallel.length === 1) errors.push(`O momento ${index + 1} precisa de pelo menos duas atividades simultâneas (ou nenhuma).`);
     return {
       time,
       timeLabel,
@@ -155,6 +209,7 @@ export function parseEventContent(value: unknown): { content: EventContent | nul
       hosts: texts(item.hosts),
       note: text(item.note) || null,
       image: image(item.image),
+      parallel,
     };
   });
   if (!programItems.length) errors.push("A programação precisa de pelo menos uma atividade.");
@@ -174,7 +229,8 @@ export function parseEventContent(value: unknown): { content: EventContent | nul
     const pending = item.pending === true || !body;
     const id = text(item.id);
     if (id && !/^[a-z0-9-]+$/.test(id)) errors.push(`Identificador da informação ${index + 1} deve usar letras minúsculas, números e hífen.`);
-    return { id: id || null, title: need(text(item.title), `Título da informação ${index + 1}`), body, pending };
+    if (item.email !== undefined && typeof item.email !== "boolean") errors.push(`O campo email da informação ${index + 1} deve ser verdadeiro ou falso.`);
+    return { id: id || null, title: need(text(item.title), `Título da informação ${index + 1}`), body, pending, email: typeof item.email === "boolean" ? item.email : null };
   });
   const infoById = (id: string) => infoItems.find((item) => item.id === id && !item.pending) ?? null;
 
@@ -214,10 +270,32 @@ export function parseEventContent(value: unknown): { content: EventContent | nul
     }
   }
 
+  const theme = text(root.theme);
+  if (theme && !(EVENT_THEMES as readonly string[]).includes(theme)) errors.push(`Tema "${theme}" desconhecido. Use: ${EVENT_THEMES.join(", ")}.`);
+  const imageShape = text(program?.imageShape);
+  if (imageShape && !(PROGRAM_IMAGE_SHAPES as readonly string[]).includes(imageShape)) errors.push(`Formato de foto da programação "${imageShape}" desconhecido. Use: ${PROGRAM_IMAGE_SHAPES.join(", ")}.`);
+
+  const spotlightRecord = record(root.spotlight);
+  let spotlight: EventSpotlight | null = null;
+  if (root.spotlight !== undefined && root.spotlight !== null) {
+    if (!spotlightRecord) errors.push("O destaque (spotlight) deve ser um objeto.");
+    else {
+      spotlight = {
+        eyebrow: text(spotlightRecord.eyebrow),
+        title: need(text(spotlightRecord.title), "Título do destaque"),
+        paragraphs: texts(spotlightRecord.paragraphs),
+        note: text(spotlightRecord.note) || null,
+        image: image(spotlightRecord.image),
+      };
+      if (!spotlight.paragraphs.length) errors.push("O destaque precisa de pelo menos um parágrafo.");
+    }
+  }
+
   const includedItems = texts(included?.items);
   if (!includedItems.length) errors.push("O que está incluso precisa de pelo menos um item.");
 
   const content: EventContent = {
+    theme: (theme || null) as EventTheme | null,
     badge: need(text(root.badge), "Selo do evento"),
     subtitle: need(text(root.subtitle), "Subtítulo do evento"),
     tagline: need(text(root.tagline), "Descrição do Hero do evento"),
@@ -231,7 +309,8 @@ export function parseEventContent(value: unknown): { content: EventContent | nul
       paragraphs: texts(intro?.paragraphs),
       image: image(intro?.image),
     },
-    program: { eyebrow: text(program?.eyebrow), title: need(text(program?.title), "Título da programação"), items: programItems },
+    program: { eyebrow: text(program?.eyebrow), title: need(text(program?.title), "Título da programação"), items: programItems, imageShape: (imageShape || null) as ProgramImageShape | null },
+    spotlight,
     included: {
       eyebrow: text(included?.eyebrow),
       title: need(text(included?.title), "Título do que está incluso"),
@@ -249,8 +328,10 @@ export function parseEventContent(value: unknown): { content: EventContent | nul
       image: image(reservation?.image),
       maxPerOrder: RESERVATION_MAX_QUANTITY,
       notice: text(reservation?.notice) || null,
+      comingSoon: reservation?.comingSoon === true,
     },
   };
+  if (reservation?.comingSoon !== undefined && typeof reservation.comingSoon !== "boolean") errors.push("O campo comingSoon da reserva deve ser verdadeiro ou falso.");
   if (content.reservation.notice && content.reservation.notice.length > 200) errors.push("A orientação do resumo da reserva deve ter até 200 caracteres.");
   if (reservation?.maxPerOrder !== undefined) {
     const max = Number(reservation.maxPerOrder);
