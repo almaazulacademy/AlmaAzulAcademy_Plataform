@@ -15,6 +15,7 @@ import {
   MapPin,
   Menu,
   Settings,
+  TicketPercent,
   UsersRound,
   Waves,
   X,
@@ -35,7 +36,7 @@ const operations = [
 
 type NavItem = { href: string; label: string; icon: typeof LayoutDashboard; badge?: string };
 
-function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistEnabled }: { children: ReactNode; profile: AdminProfile; bases: AdminBase[]; standbyEnabled: boolean; waitlistEnabled: boolean }) {
+function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistEnabled, couponsEnabled }: { children: ReactNode; profile: AdminProfile; bases: AdminBase[]; standbyEnabled: boolean; waitlistEnabled: boolean; couponsEnabled: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
   const { notify } = useToast();
@@ -48,6 +49,11 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
     document.body.style.overflow = "hidden";
     return () => { document.body.style.overflow = previousOverflow; };
   }, [mobileOpen]);
+
+  // Em telas baixas o menu rola: mantém a página atual à vista (Marketing fica no fim).
+  useEffect(() => {
+    for (const item of document.querySelectorAll("nav[data-admin-nav] [aria-current='page']")) item.scrollIntoView({ block: "nearest" });
+  }, [pathname, mobileOpen]);
 
   const logout = async () => {
     setLoggingOut(true);
@@ -110,7 +116,7 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
         </button>
       </div>
 
-      <nav className="mt-10 space-y-6 overflow-y-auto" aria-label="Navegação administrativa">
+      <nav data-admin-nav className="mt-10 space-y-6 overflow-y-auto" aria-label="Navegação administrativa">
         <div>
           <p className="px-4 pb-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/35">Dashboard</p>
           <div className="space-y-1">{dashboard.map(renderItem)}</div>
@@ -132,6 +138,13 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
             ].map(renderItem)}
           </div>
         </div>
+        {/* Marketing só existe com o painel de cupons ligado. ADMIN e OPERATOR veem; só o ADMIN altera. */}
+        {couponsEnabled ? (
+          <div>
+            <p className="px-4 pb-2 text-[11px] font-semibold uppercase tracking-[0.18em] text-white/35">Marketing</p>
+            <div className="space-y-1">{[{ href: "/admin/marketing/cupons", label: "Cupons de desconto", icon: TicketPercent }].map(renderItem)}</div>
+          </div>
+        ) : null}
       </nav>
 
       <div className="mt-auto border-t border-white/10 pt-5">
@@ -175,6 +188,6 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
   );
 }
 
-export function AdminShell({ children, profile, bases = [], standbyEnabled = false, waitlistEnabled = false }: { children: ReactNode; profile: AdminProfile; bases?: AdminBase[]; standbyEnabled?: boolean; waitlistEnabled?: boolean }) {
-  return <ToastProvider><AdminShellContent profile={profile} bases={bases} standbyEnabled={standbyEnabled} waitlistEnabled={waitlistEnabled}>{children}</AdminShellContent></ToastProvider>;
+export function AdminShell({ children, profile, bases = [], standbyEnabled = false, waitlistEnabled = false, couponsEnabled = false }: { children: ReactNode; profile: AdminProfile; bases?: AdminBase[]; standbyEnabled?: boolean; waitlistEnabled?: boolean; couponsEnabled?: boolean }) {
+  return <ToastProvider><AdminShellContent profile={profile} bases={bases} standbyEnabled={standbyEnabled} waitlistEnabled={waitlistEnabled} couponsEnabled={couponsEnabled}>{children}</AdminShellContent></ToastProvider>;
 }

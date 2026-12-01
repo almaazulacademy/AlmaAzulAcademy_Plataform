@@ -23,6 +23,7 @@
     "events:essencia-lua-cheia-programacao-sql": "node --experimental-strip-types --import ./tests/support/alias-hooks.mjs scripts/events/essencia-lua-cheia-programacao-sql.ts",
     "events:essencia-lua-cheia-editorial-sql": "node --experimental-strip-types --import ./tests/support/alias-hooks.mjs scripts/events/essencia-lua-cheia-editorial-sql.ts",
     "events:edition-sql": "node --experimental-strip-types --import ./tests/support/alias-hooks.mjs scripts/events/edition-cadastro-sql.ts",
+    "homologation:coupons": "node --experimental-strip-types --import ./tests/support/alias-hooks.mjs scripts/homologation/coupons-local.ts",
     "events:edition-launch-sql": "node --experimental-strip-types --import ./tests/support/alias-hooks.mjs scripts/events/edition-launch-sql.ts"
   },
   "dependencies": {
