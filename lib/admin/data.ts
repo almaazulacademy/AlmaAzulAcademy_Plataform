@@ -1,3 +1,4 @@
+import type { PaymentAlert } from "@/lib/admin/types";
 import type {
   AdminBase,
   AdminBaseDashboard,
@@ -666,4 +667,15 @@ export async function getPlatformSettings(): Promise<PlatformSettings> {
     domain: process.env.NEXT_PUBLIC_SITE_URL?.trim() || null,
     updatedAt: nullableString(row.updated_at),
   };
+}
+
+export async function listPaymentAlerts(actorUserId: string): Promise<PaymentAlert[]> {
+  const result = await adminClient().rpc("admin_list_payment_alerts", { p_actor_id: actorUserId });
+  if (result.error) throw new Error(result.error.message);
+  return asRows(result.data).map((item) => ({
+    id: asString(item.id), alert: asString(item.alert), alertAt: nullableString(item.alertAt),
+    reservationId: asString(item.reservationId), publicCode: asString(item.publicCode), status: asString(item.status),
+    totalCents: asNumber(item.totalCents), chargedCents: item.chargedCents === null ? null : asNumber(item.chargedCents),
+    transactionId: asString(item.transactionId), experienceTitle: asString(item.experienceTitle), startsAt: nullableString(item.startsAt),
+  }));
 }

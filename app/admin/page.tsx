@@ -16,11 +16,12 @@ import {
 
 import { BaseComparison, BaseDashboardTabs } from "@/components/admin/base-dashboard";
 import { AdminPageHeader } from "@/components/admin/page-header";
+import { PaymentAlertsPanel } from "@/components/admin/payment-alerts-panel";
 import { PaymentReviewPanel } from "@/components/admin/payment-review-panel";
 import { AdminErrorState } from "@/components/admin/states";
 import { buttonVariants } from "@/components/ui/button";
 import { requireAdmin } from "@/lib/admin/auth";
-import { getAdminBaseDashboard, getAdminDashboard, getPaymentsNeedingReview, listAdminBases } from "@/lib/admin/data";
+import { getAdminBaseDashboard, getAdminDashboard, getPaymentsNeedingReview, listPaymentAlerts, listAdminBases } from "@/lib/admin/data";
 import type { PaymentReviewReport } from "@/lib/admin/types";
 import { formatAdminDateTime, formatCurrency } from "@/lib/admin/format";
 import { formatSessionDateTime } from "@/lib/sessions/date-time";
@@ -55,6 +56,7 @@ export default async function AdminDashboardPage() {
     // A fila de revisão é informação secundária: se a migration de
     // confiabilidade ainda não estiver aplicada neste ambiente, o dashboard
     // continua abrindo normalmente com a lista vazia.
+    const paymentAlerts = await listPaymentAlerts(context.profile.userId).catch(() => []);
     const review: PaymentReviewReport = await getPaymentsNeedingReview(context.profile.userId).catch(() => ({
       items: [], orphanWebhooks: [], webhookFailures: 0, generatedAt: null,
     }));
@@ -146,6 +148,7 @@ export default async function AdminDashboardPage() {
 
         <BaseComparison rows={comparison} />
 
+        <PaymentAlertsPanel alerts={paymentAlerts} canResolve={context.profile.role === "ADMIN"} />
         <PaymentReviewPanel report={review} />
       </div>
     );

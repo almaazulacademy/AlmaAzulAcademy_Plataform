@@ -214,6 +214,11 @@ export class PaymentStore {
       case "confirm_reservation_payment": return { data: this.confirmReservationPayment(args), error: null };
       case "reconcile_reservation_payment": return { data: this.reconcileReservationPayment(args), error: null };
       case "record_payment_step": return { data: this.recordPaymentStep(args), error: null };
+      // A fila nova entrega pares; aqui cada reserva em risco tem o seu.
+      case "claim_payment_references": return { data: this.claimReconciliation(args).map((row) => ({
+        reference_id: `ref-${row.reservation_id}`, reservation_id: row.reservation_id, reservation_status: row.reservation_status,
+        transaction_id: `TX-${row.reservation_id}`, invoice_slug: "slug-abc", total_cents: row.total_cents, attempts: 1,
+      })), error: null };
       case "claim_payment_reconciliation": return { data: this.claimReconciliation(args), error: null };
       case "hold_reservation_for_payment_check": return { data: this.holdForPaymentCheck(args), error: null };
       case "release_reservation_payment_hold": return { data: this.releaseHold(args), error: null };

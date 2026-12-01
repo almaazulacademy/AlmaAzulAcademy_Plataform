@@ -1,0 +1,28 @@
+# Reconciliação de pagamentos
+
+[Pagamentos](payments.md)
+
+**Estado: PR draft. Migration `202612030001_payment_references.sql` não aplicada.** Sem ela, webhook e retorno confirmam como hoje e a fila fica desligada.
+
+## Causa
+
+`payment_check` exige `handle`, `order_nsu`, `transaction_nsu` e `slug` ([documentação oficial](https://www.infinitepay.io/checkout-documentacao)). Só o `order_nsu` não basta, e quando algo não bate a resposta é 200 com `paid: false`. A criação do link não devolve `slug`, então a fila perguntava sem os dois e lia sempre "não pago". Leitura de produção em 01/12/2026: 857 aprovações, todas com os dois; 8.139 consultas sem eles, todas "não pago".
+
+## Desenho
+
+- **Par guardado primeiro** (`payment_references`): webhook e retorno gravam transação e slug antes de qualquer decisão, seja qual for o estado da reserva. No máximo 10 por reserva.
+- **Consulta só com o par.** Sem ele: `MISSING_IDENTIFIERS`, sem chamar o gateway.
+- **`paid: false` é `INCONCLUSIVE`**: não libera vaga, e o webhook recebe 503 para ser reenviado.
+- **Fila**: vaga em jogo primeiro, depois quem foi menos consultado; intervalos de 1 min a 24 h; para em 12 tentativas com alerta. Consultar não grava evento, então não renova a própria consulta.
+- **Retenção**: com par pendente, até o teto de 180 min já existente. Sem par, o prazo de hoje.
+- **Alertas**: duplicado, pago em cancelada, pago e não confirmado, pago e confirmado à mão, valor menor, sem resposta. Registrar a conferência só anota; não mexe em reserva nem pagamento.
+
+## Limites
+
+- **Pagamento sem webhook e sem retorno continua invisível**: não há como consultar por `order_nsu`. Só o extrato mostra (`payment_statement_comparison.sql`).
+- O cron da Vercel é diário; a fila anda de carona em webhooks e reservas. Cadência curta exige agendador próprio.
+- Retorno e webhook são públicos: alguém com o id da reserva pode gravar um par falso. Ele não confirma nada; pode, no máximo, estender a retenção até o teto e gerar um alerta de "sem resposta".
+
+## Aplicação (com autorização)
+
+`payment_references_preflight.sql` → migration em `begin;` + `set local lock_timeout = '5s';` … `commit;` → `payment_references_postcheck.sql` → merge. A migration sozinha é inerte. Rollback remove as funções e guarda a tabela.

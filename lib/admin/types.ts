@@ -305,3 +305,9 @@ export type AdminExperienceInput = {
   displayOrder: number;
   editorialContent: ExperienceEditorial;
 };
+
+/** Pagamento que precisa de conferência humana (`payment_references.alert`). */
+export type PaymentAlert = {
+  id: string; alert: string; alertAt: string | null; reservationId: string; publicCode: string; status: string;
+  totalCents: number; chargedCents: number | null; transactionId: string; experienceTitle: string; startsAt: string | null;
+};

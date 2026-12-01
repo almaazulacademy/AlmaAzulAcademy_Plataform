@@ -31,7 +31,9 @@ export const maxDuration = 30;
  */
 function statusFor(outcome: ConfirmationOutcome) {
   if (outcome === "RESERVATION_NOT_FOUND") return 404;
-  if (outcome === "PROVIDER_UNAVAILABLE") return 503;
+  // O aviso chegou antes de a consulta reconhecer: com 2xx ele nunca seria reenviado.
+  if (outcome === "PROVIDER_UNAVAILABLE" || outcome === "INCONCLUSIVE") return 503;
+  if (outcome === "MISSING_IDENTIFIERS") return 400;
   return 200;
 }
 

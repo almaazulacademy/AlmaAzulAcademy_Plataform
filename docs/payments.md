@@ -222,10 +222,9 @@ interface PaymentProvider {
 
 ### Webhook
 
-`POST /api/payments/infinitepay/webhook` exige apenas `order_nsu` —
-`transaction_nsu` e `slug` são opcionais, porque o `payment_check` aceita a
-consulta pelo `order_nsu` e a referência do checkout já está guardada em
-`reservations.provider_reference`.
+`POST /api/payments/infinitepay/webhook` exige `order_nsu` para registrar e,
+para confirmar, também `transaction_nsu` e `invoice_slug`: o `payment_check` não
+reconhece pagamento sem os dois. Ver [reconciliação](payment-reconciliation.md).
 
 HTTP por resultado:
 
@@ -365,10 +364,9 @@ PII e sem segredo: os códigos são símbolos curtos, garantidos por CHECK.
 
 ### 3. Como corrigir
 
-0. Abra **Pagamentos para revisar** no dashboard administrativo. A conferência
-   manual do extrato da InfinitePay deixou de ser necessária: toda situação em
-   que dinheiro e vaga podem estar desencontrados aparece ali, e nenhuma some
-   sozinha.
+0. Abra **Alertas de pagamento** e **Pagamentos para revisar** no dashboard. Um
+   pagamento sem webhook e sem retorno ao site só aparece no extrato da
+   InfinitePay: cruze com `supabase/diagnostics/payment_statement_comparison.sql`.
 1. No painel administrativo, abra a reserva pendente e use **Verificar pagamento**.
    A ação consulta o `payment_check` da InfinitePay e só confirma se o gateway
    responder pago. O resultado aparece na notificação.

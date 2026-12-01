@@ -123,7 +123,7 @@ export function PaymentReviewPanel({ report }: { report: PaymentReviewReport }) 
           <div>
             <h2 className="text-lg font-semibold tracking-[-0.02em] text-ink">Pagamentos para revisar</h2>
             <p className="mt-1 text-sm text-ink/55">
-              Nenhuma pendência. Não é necessário conferir o extrato da InfinitePay manualmente.
+              Nenhuma pendência registrada. Um pagamento sem aviso e sem retorno ao site só aparece no extrato da InfinitePay.
             </p>
           </div>
         </div>

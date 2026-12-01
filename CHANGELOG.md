@@ -1,5 +1,11 @@
 # Changelog
 
+## Pagamentos — reconciliação com identificadores, fila justa e alertas
+
+- **A fila nunca reconhecia pagamento**: a InfinitePay exige transação e slug, e eles não eram guardados. Agora webhook e retorno guardam o par antes de decidir, e só se consulta com ele. Resposta sem certeza não libera vaga; consulta não renova consulta; antigas não ocupam o lote.
+- **Alertas** para segundo pagamento, pagamento em reserva cancelada e casos sem resposta. Conferir não altera reserva nem pagamento.
+- **Migration `202612030001_payment_references.sql`, não aplicada**; histórico intocado. Detalhes em [docs/payment-reconciliation.md](docs/payment-reconciliation.md).
+
 ## Cupons de desconto — fase 3 (painel)
 
 - **Marketing → Cupons de desconto** no painel: lista com filtros e alerta de limite excedido, criação, edição com campos bloqueados depois do 1º uso, ativação/desativação, detalhe com utilizações, receita confirmada e liberação manual com justificativa.

@@ -20,6 +20,8 @@ const MESSAGES: Record<ConfirmationOutcome, string> = {
   RECONCILED: "Pagamento confirmado na InfinitePay fora do prazo de retenção. A vaga foi recuperada porque a sessão ainda tem capacidade.",
   NO_CAPACITY: "O pagamento existe na InfinitePay, mas a sessão já lotou. Não confirmei para não gerar overbooking — trate manualmente (realocação ou estorno).",
   NOT_PAID: "A InfinitePay ainda não reconhece este pagamento como pago.",
+  INCONCLUSIVE: "A InfinitePay não reconheceu o pagamento com os dados que temos. Isso não prova que ele não existe: confira em Suas vendas no app antes de decidir.",
+  MISSING_IDENTIFIERS: "Não recebemos a transação deste pagamento, então não dá para consultar. Confira em Suas vendas no app da InfinitePay antes de decidir.",
   AMOUNT_MISMATCH: "O valor pago na InfinitePay não corresponde ao total da reserva. Verifique antes de confirmar.",
   RESERVATION_NOT_FOUND: "Reserva não encontrada.",
   CANCELLED: "Reserva cancelada. Não é possível confirmar automaticamente.",
@@ -56,10 +58,13 @@ export async function POST(request: Request, context: RouteContext) {
 
   const requestId = newRequestId();
   try {
+    const stored = await admin.rpc("latest_payment_reference", { p_reservation_id: reservationId });
+    const known = !stored.error && stored.data && typeof stored.data === "object" ? stored.data as { transactionId?: string; invoiceSlug?: string } : {};
     const confirmation = await confirmPayment({
       orderId: reservationId,
-      transactionId,
-      invoiceSlug: typeof reservation.data.provider_reference === "string" ? reservation.data.provider_reference : "",
+      transactionId: transactionId || known.transactionId || "",
+      invoiceSlug: known.invoiceSlug
+        || (typeof reservation.data.provider_reference === "string" ? reservation.data.provider_reference : ""),
       payload: { source: "admin_verification", actor_user_id: authorization.context.profile.userId },
       requestId,
       stage: "admin_verification",

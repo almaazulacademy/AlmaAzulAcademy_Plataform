@@ -146,7 +146,7 @@ test("reconciliação automática não reivindica nem altera reserva em Stand-by
 
   assert.equal(report.outcome, "PROCESSED", "a rotina rodou de verdade contra o banco de teste");
   assert.equal(report.processed, 0, "Stand-by não é candidato à reconciliação");
-  assert.ok(store.rpcCalls.includes("claim_payment_reconciliation"));
+  assert.ok(store.rpcCalls.includes("claim_payment_references"));
   assert.equal(provider.calls, 0);
   assert.equal(store.reservations.get(ORDER)?.status, "AWAITING_RESCHEDULE");
   assert.deepEqual(store.eventsFor(ORDER), []);

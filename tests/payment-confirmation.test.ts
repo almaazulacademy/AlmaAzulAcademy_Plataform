@@ -114,7 +114,7 @@ test("identificadores em log são mascarados", () => {
 test("webhook responde 503 em falha temporária e 404 para pedido inexistente", () => {
   const route = source("app/api/payments/infinitepay/webhook/route.ts");
   assert.match(route, /RESERVATION_NOT_FOUND"\) return 404/);
-  assert.match(route, /PROVIDER_UNAVAILABLE"\) return 503/);
+  assert.match(route, /PROVIDER_UNAVAILABLE" \|\| outcome === "INCONCLUSIVE"\) return 503/);
   assert.match(route, /return 200/);
   assert.match(route, /status: 400/);
 });

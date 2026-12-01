@@ -17,13 +17,18 @@
  * | Resposta do gateway | O que fazemos com a vaga |
  * | --- | --- |
  * | Pago | Confirma a reserva. Se não couber mais, gera incidente e nunca silencia. |
- * | Comprovadamente não pago | Libera o hold e deixa expirar normalmente. |
+ * | Comprovadamente não pago | Libera o hold. A InfinitePay não dá esta certeza hoje. |
  * | Incerto (rede, timeout, resposta ilegível) | **Estende o hold.** A vaga não sai. |
+ *
+ * Só se consulta quem tem transação e slug guardados (`payment_references`): sem
+ * eles a InfinitePay responde "não pago" até para pedido pago.
  *
  * A terceira linha é o coração da correção. "Não consegui verificar" nunca pode
  * ser tratado como "não pagou".
  */
 
+import { getPaymentProvider } from "@/lib/payments";
+import { PaymentProviderError } from "@/lib/payments/payment-provider";
 import { newRequestId, type PaymentSource } from "@/lib/payments/observability";
 import { recordPaymentStep } from "@/lib/payments/payment-trail";
 import {
@@ -37,12 +42,6 @@ const SOURCE: PaymentSource = "RECONCILIATION";
 
 /** Teto de reservas conferidas por execução. Mantém a função dentro do tempo. */
 export const MAX_RECONCILIATION_BATCH = 25;
-
-/** Não reconferir a mesma reserva antes disso, salvo quando está prestes a vencer. */
-export const RECONCILIATION_STALE_MINUTES = 5;
-
-/** Até quando uma reserva expirada continua sendo candidata a pagamento atrasado. */
-export const RECONCILIATION_LOOKBACK_HOURS = 72;
 
 /** Quanto o hold é estendido a cada resposta incerta do gateway. */
 export const HOLD_EXTENSION_MINUTES = 15;
@@ -66,14 +65,13 @@ export const HOLD_EXTENSION_MINUTES = 15;
 export const OPPORTUNISTIC_RECONCILIATION_DRAIN = 3;
 
 type Candidate = {
+  reference_id: string;
   reservation_id: string;
   reservation_status: string;
-  expires_at: string | null;
-  payment_hold_until: string | null;
-  original_expires_at: string | null;
+  transaction_id: string;
+  invoice_slug: string;
   total_cents: number;
-  provider_reference: string | null;
-  reconciliation_attempts: number;
+  attempts: number;
 };
 
 export type ReconciliationReport = {
@@ -102,6 +100,7 @@ export function decide(outcome: ConfirmationOutcome): "CONFIRMED" | "RELEASE" | 
   // retenção para estender nem vaga para devolver; os efeitos pós-confirmação
   // não rodam porque `confirmed` é false.
   if (outcome === "AWAITING_RESCHEDULE") return "CONFIRMED";
+  // "Não pago" sem certeza (INCONCLUSIVE) e falta de identificadores nunca liberam.
   if (outcome === "NOT_PAID") return "RELEASE";
   if (outcome === "NO_CAPACITY" || outcome === "AMOUNT_MISMATCH") return "INCIDENT";
   if (outcome === "CANCELLED" || outcome === "RESERVATION_NOT_FOUND") return "RELEASE";
@@ -125,11 +124,11 @@ export async function reconcilePendingPayments(
 
   let claimed: Candidate[];
   try {
-    const claim = await admin.rpc("claim_payment_reconciliation", {
+    const claim = await admin.rpc("claim_payment_references", {
       p_limit: Math.max(1, Math.min(limit, MAX_RECONCILIATION_BATCH)),
-      p_stale_minutes: RECONCILIATION_STALE_MINUTES,
-      p_lookback_hours: RECONCILIATION_LOOKBACK_HOURS,
     });
+    // Antes da migration não há identificadores para consultar: fila desligada.
+    if (claim.error?.code === "PGRST202") return { ...EMPTY, outcome: "DISABLED" };
     if (claim.error) throw new Error("CLAIM_UNAVAILABLE");
     claimed = Array.isArray(claim.data) ? (claim.data as Candidate[]) : [];
   } catch {
@@ -153,60 +152,25 @@ export async function reconcilePendingPayments(
   return report;
 }
 
-/**
- * Reconcilia uma reserva específica. Usado pelo lote e disponível para
- * acionamento pontual. Nunca lança.
- */
-export async function reconcileReservation(
-  reservationId: string,
-  ports: ConfirmationPorts = {},
-): Promise<ConfirmationOutcome> {
-  const admin = ports.admin !== undefined ? ports.admin : getSupabaseAdminClient();
-  if (!admin) return "PROVIDER_UNAVAILABLE";
-
-  const row = await admin
-    .from("reservations")
-    .select("id,status,expires_at,payment_hold_until,original_expires_at,total_cents,provider_reference,reconciliation_attempts")
-    .eq("id", reservationId)
-    .maybeSingle();
-  if (row.error || !row.data) return "RESERVATION_NOT_FOUND";
-
-  const candidate: Candidate = {
-    reservation_id: String(row.data.id),
-    reservation_status: String(row.data.status),
-    expires_at: row.data.expires_at as string | null,
-    payment_hold_until: row.data.payment_hold_until as string | null,
-    original_expires_at: row.data.original_expires_at as string | null,
-    total_cents: Number(row.data.total_cents),
-    provider_reference: (row.data.provider_reference as string | null) ?? null,
-    reconciliation_attempts: Number(row.data.reconciliation_attempts ?? 0),
-  };
-  const { outcome } = await runOne(candidate, ports);
-  return outcome;
-}
-
 async function runOne(candidate: Candidate, ports: ConfirmationPorts) {
   const requestId = newRequestId();
 
   await recordPaymentStep({
     requestId, source: SOURCE, step: "RECONCILIATION_ATTEMPT", outcome: "OK",
-    orderId: candidate.reservation_id, providerReference: candidate.provider_reference ?? undefined,
+    orderId: candidate.reservation_id, providerReference: candidate.invoice_slug, providerEventId: candidate.transaction_id,
     stage: "reconciliation",
     payload: {
       reservation_status: candidate.reservation_status,
-      attempt: candidate.reconciliation_attempts,
-      on_hold: Boolean(candidate.payment_hold_until),
+      attempt: candidate.attempts,
     },
   });
 
-  // A reconciliação não tem webhook para ler: o único identificador disponível é
-  // o `order_nsu` (o próprio id da reserva) e o slug guardado na criação do
-  // checkout. O `payment_check` da InfinitePay aceita a consulta por order_nsu.
   const { result, settle } = await confirmPaymentWithJobs({
     orderId: candidate.reservation_id,
-    transactionId: "",
-    invoiceSlug: candidate.provider_reference ?? "",
-    payload: { source: "reconciliation", attempt: candidate.reconciliation_attempts },
+    transactionId: candidate.transaction_id,
+    invoiceSlug: candidate.invoice_slug,
+    referenceId: candidate.reference_id,
+    payload: { source: "reconciliation", attempt: candidate.attempts },
     requestId,
     stage: "reconciliation",
     source: SOURCE,
@@ -219,6 +183,7 @@ async function runOne(candidate: Candidate, ports: ConfirmationPorts) {
 async function reconcileOne(candidate: Candidate, ports: ConfirmationPorts) {
   const admin = ports.admin !== undefined ? ports.admin : getSupabaseAdminClient();
   if (!admin) return "HOLD";
+  if (!["PRE_RESERVED", "EXPIRED"].includes(candidate.reservation_status)) return checkExtraPayment(candidate, ports, admin);
 
   let outcome: ConfirmationOutcome;
   let decision: "CONFIRMED" | "RELEASE" | "HOLD" | "INCIDENT";
@@ -291,6 +256,42 @@ async function reconcileOne(candidate: Candidate, ports: ConfirmationPorts) {
     orderId: candidate.reservation_id, errorCode: outcome, stage: "reconciliation",
   });
   return "HOLD";
+}
+
+/**
+ * Reserva já confirmada, em Stand-by ou cancelada, com outra transação guardada:
+ * pergunta ao gateway só para saber se há dinheiro a mais. Não confirma, não
+ * cancela e não mexe na vaga; quem decide o alerta é o banco.
+ */
+async function checkExtraPayment(candidate: Candidate, ports: ConfirmationPorts, admin: NonNullable<ConfirmationPorts["admin"]>) {
+  const requestId = newRequestId();
+  let verdict: "APPROVED" | "INCONCLUSIVE" | "ERROR" | "MISMATCH";
+  let charged: number | null = null;
+  try {
+    const verified = await (ports.provider ?? getPaymentProvider()).verifyPayment({
+      orderId: candidate.reservation_id,
+      transactionId: candidate.transaction_id,
+      invoiceSlug: candidate.invoice_slug,
+      expectedAmountCents: candidate.total_cents,
+    });
+    verdict = verified.paid ? "APPROVED" : "INCONCLUSIVE";
+    charged = verified.paid ? verified.chargedAmountCents : null;
+  } catch (error) {
+    verdict = error instanceof PaymentProviderError && error.causeCode === "PAYMENT_AMOUNT_MISMATCH" ? "MISMATCH" : "ERROR";
+  }
+  let alert: unknown = null;
+  try {
+    alert = (await admin.rpc("settle_payment_reference", { p_reference_id: candidate.reference_id, p_verdict: verdict, p_charged_cents: charged })).data;
+  } catch {
+    alert = null;
+  }
+  await recordPaymentStep({
+    requestId, source: SOURCE, step: verdict === "APPROVED" ? "PAYMENT_APPROVED" : verdict === "INCONCLUSIVE" ? "PAYMENT_NOT_APPROVED" : "PAYMENT_CHECK_FAILED",
+    outcome: verdict === "ERROR" ? "FAILED" : "OK", orderId: candidate.reservation_id,
+    providerReference: candidate.invoice_slug, providerEventId: candidate.transaction_id,
+    errorCode: typeof alert === "string" ? alert : undefined, stage: "reconciliation",
+  });
+  return alert ? "INCIDENT" : "HOLD";
 }
 
 /**

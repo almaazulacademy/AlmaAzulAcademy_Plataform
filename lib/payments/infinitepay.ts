@@ -136,6 +136,11 @@ export class InfinitePayProvider implements PaymentProvider {
    * confirmar sozinha.
    */
   async verifyPayment(request: VerifyPaymentRequest): Promise<VerifiedPayment> {
+    // Documentação oficial: só o order_nsu não basta. Sem os dois, a resposta é
+    // sempre "não pago", mesmo para pedido pago: perguntar só fabrica engano.
+    if (!request.transactionId || !request.invoiceSlug) {
+      throw new PaymentProviderError("Faltam identificadores do pagamento.", "MISSING_IDENTIFIERS");
+    }
     const response = await fetch(`${CHECKOUT_API}/payment_check`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -159,6 +164,7 @@ export class InfinitePayProvider implements PaymentProvider {
     if (!paid) {
       return {
         paid: false,
+        inconclusive: true,
         amountCents: observed.length ? Math.max(...observed) : 0,
         chargedAmountCents: observed.length ? Math.max(...observed) : 0,
         transactionId: request.transactionId,
