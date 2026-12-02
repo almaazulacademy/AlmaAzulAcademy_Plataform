@@ -56,6 +56,36 @@ Falha certa segue a regra da 4A: sem tentativa incerta antes, a reserva é cance
 
 A migration sozinha é inerte. **Rollback** (`supabase/rollback/202612040001_…`): primeiro desligar a variável e fazer redeploy; depois remover a função. Colunas e restrição ficam como auditoria.
 
+## Publicação com a variável desligada
+
+Ordem: **#80 (documentação) → migration 202612040001 → #81**. O #81 só depende do #80 pelo link da documentação; a migration é inerte sem o código, e o código é inerte sem a variável (se a variável fosse ligada sem a migration, nenhum link sairia: `LINK_PROTECTION_UNAVAILABLE`, nunca um link sem proteção).
+
+1. Preflight em produção: `LINK_PROTECTION_PREFLIGHT_OK`. Anotar `ASSINATURA_DAS_OUTRAS_FUNCOES`, `IMPRESSAO_DAS_RESERVAS` e `IMPRESSAO_DAS_TENTATIVAS`.
+2. Momento de pouco movimento: nenhuma tentativa `STARTED`, sem transações longas nem bloqueios esperando.
+3. Migration em `begin;` + `set local lock_timeout = '5s';` … `commit;`. O `add column` sem padrão só muda o catálogo; a restrição percorre a tabela de tentativas (4 linhas em 02/12/2026). O bloqueio exclusivo dessa tabela dura milissegundos; um envio de checkout no mesmo instante espera, não falha.
+4. Postcheck: `LINK_PROTECTION_POSTCHECK_OK` e `CHECKOUT_POSTCHECK_OK`; assinaturas e impressões iguais às do preflight (vendas no intervalo mudam as impressões e são separadas pelo horário).
+5. Merge do #81 por squash; CI da main; deploy de Production; agenda e formulário abrindo.
+6. `reservation_checkout_link_protection_off_check.sql` (somente leitura, com `desde` = horário do deploy) a cada venda nova nas primeiras horas: `LINK_PROTECTION_OFF_OK`, `LINKS_PROTEGIDOS = 0`, `FALHAS_DA_PROTECAO = 0`, links com o mesmo valor e 2 h de prazo.
+
+Recuperação: o código volta com o revert do merge (ou promovendo o deployment anterior na Vercel); a migration pode ficar, pois sem a variável nada a chama. Não apagar tentativas nem colunas.
+
+## Revisão de 02/12/2026
+
+| Ponto | Conclusão |
+| --- | --- |
+| Desligada | corpo e cabeçalhos idênticos (teste contra o corpo escrito à mão, inclusive com a chave cadastrada); nenhuma RPC nova |
+| Ligada: caminho sem proteção | não existe. `linkOptions` sempre definido antes da chamada; toda resposta diferente de `OK` da proteção lança falha certa ou recusa; o fluxo anterior à 4A é bloqueado; a única rota que cria link é `POST /api/reservations` |
+| Chave ausente, inválida ou revogada | `MISSING_API_KEY` sem rede; 401/403 → `PROVIDER_AUTH_REJECTED`. Ambas certas, com erro controlado |
+| Certa × incerta | só respostas que provam que nada foi criado são certas (sem chave, 401/403, 400/404/422 com opções, proteção indisponível, janela curta). Timeout, conexão, 5xx, 408, 429 e 200 sem link continuam incertos |
+| Link gerado e resposta perdida | incerta: a reserva fica até 15 min; o reenvio manda o mesmo pedido (cliente normalizado e conferido pela chave; descrição, valores e URLs vindos do banco e da configuração; validade recalculada do mesmo `created_at`). Se a InfinitePay criar outro link, os dois são de pagamento único e vencem juntos; dois pagamentos geram `DUPLICATE_PAYMENT` |
+| Validade × retenção × prazo | link e reserva vencem em `created_at + 2 h` (diferença < 1 s). A retenção para conferência só começa com pagamento possivelmente em andamento e não depende do link. Depois de uma falha incerta, a reserva pode vencer antes do link (até 15 min de prazo): pagamento nesse intervalo é tratado como tardio |
+| Link perto do vencimento | link novo só com mais de 10 min. Um link já gravado é devolvido ao reenviar enquanto a reserva vale, com o prazo exibido em contagem regressiva, que esconde o link ao zerar |
+| Valor | `quantidade × unitário = total_cents` conferido antes da chamada; a conclusão recusa link de outro valor; `discounts` nunca é enviado. Fora do código: o desconto geral de Pix da conta precisa continuar desligado |
+| #78 e #79 | nenhuma função da 4A ou do #79 muda (hashes conferidos no preflight); webhook, retorno, `payment_check` e fila iguais |
+| Tardio ou duplicado | webhook repetido gera um evento; tardio é confirmado se houver vaga, senão alerta; duplicado vira `DUPLICATE_PAYMENT` |
+| Ao ligar | reservas abertas com link criado antes (sem proteção) continuam recebendo o mesmo link ao reenviar, até vencerem (no máximo 2 h). Gerar outro link seria pior (dois links para o mesmo pedido) |
+| Segredo | lido só em `lib/payments/infinitepay.ts`; nunca em corpo, erro, log, banco ou resposta (teste com a InfinitePay devolvendo a chave no corpo do erro); nenhum componente de navegador importa o provedor |
+
 ## Desligar
 
 Remover `INFINITEPAY_LINK_OPTIONS` em Production (ou deixar diferente de `true`) e fazer redeploy. Links protegidos já emitidos continuam valendo até o prazo; nada no banco precisa mudar.

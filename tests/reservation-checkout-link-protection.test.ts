@@ -532,7 +532,9 @@ test("preflight, postcheck, relatório, migration repetida e rollback", async ()
   await other.exec(`drop function public.protect_reservation_checkout(uuid, uuid);
     alter table public.reservation_checkout_attempts drop constraint reservation_checkout_attempts_link_protection;
     alter table public.reservation_checkout_attempts drop column link_single_payment, drop column link_valid_until;`);
+  const OFF = "supabase/diagnostics/reservation_checkout_link_protection_off_check.sql";
   const before = await run(PRE);
+  assert.equal((await run(OFF)).get("LINK_PROTECTION_OFF_OK")?.status, "OK", "a conferência roda antes da migration");
   assert.equal(before.get("LINK_PROTECTION_PREFLIGHT_OK")?.status, "OK", JSON.stringify([...before.values()]));
   assert.equal(before.get("OBJETOS_NOVOS_AUSENTES")?.status, "OK");
   assert.equal((await run(POST)).get("LINK_PROTECTION_POSTCHECK_OK")?.status, "FALHOU");
@@ -541,6 +543,12 @@ test("preflight, postcheck, relatório, migration repetida e rollback", async ()
   const after = await run(POST);
   assert.equal(after.get("LINK_PROTECTION_POSTCHECK_OK")?.status, "OK", JSON.stringify([...after.values()]));
   for (const key of ["ASSINATURA_DAS_OUTRAS_FUNCOES", "IMPRESSAO_DAS_RESERVAS", "IMPRESSAO_DAS_TENTATIVAS"]) assert.equal(after.get(key)?.result, before.get(key)?.result, key);
+  const off = await run(OFF);
+  assert.equal(off.get("LINK_PROTECTION_OFF_OK")?.status, "OK", JSON.stringify([...off.values()]));
+  // Com links protegidos (os desta suíte), a conferência da publicação desligada reprova.
+  const withProtected = new Map((await h.fx.rows(source(OFF))).map((item) => [item.check_name, item]));
+  assert.ok(Number(withProtected.get("LINKS_PROTEGIDOS")?.result) > 0);
+  assert.equal(withProtected.get("LINK_PROTECTION_OFF_OK")?.status, "FALHOU");
   // A idempotência publicada continua passando no próprio postcheck.
   const checkout = new Map((await other.query<Record<string, string>>(source("supabase/diagnostics/reservation_checkout_postcheck.sql"))).rows.map((item) => [item.check_name, item]));
   assert.equal(checkout.get("CHECKOUT_POSTCHECK_OK")?.status, "OK");
