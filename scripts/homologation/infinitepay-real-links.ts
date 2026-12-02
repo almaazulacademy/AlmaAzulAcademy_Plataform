@@ -19,9 +19,18 @@
  *   criar     <rótulo> [--minutos N]  cria um link real protegido de R$ 1,00
  *   repetir   <rótulo>                reenvia o mesmo pedido, byte a byte (T2)
  *   variar    <rótulo>                reenvia com validade 1 min maior (T2b)
- *   consultar <rótulo> "<URL de retorno>" [--com-chave]   payment_check (T6)
- *   controle  <rótulo> "<URL de retorno>"                 payment_check com slug trocado (T6)
+ *   consultar <rótulo> [--com-chave]  payment_check com os identificadores do retorno (T6)
+ *   controle  <rótulo>                payment_check com o slug trocado de propósito (T6)
+ *   anotar    <rótulo>                registra o que você viu na tela (T3, T4, T5, T7)
  *   resumo                            mostra tudo o que foi registrado
+ *
+ * A URL de retorno é colada quando o script pede, nunca como argumento: assim ela
+ * não fica no histórico do terminal. Dela só se guardam `order_nsu`,
+ * `transaction_nsu`, `slug` e o meio de pagamento — o necessário para consultar e
+ * achar a venda em Suas vendas para o estorno. O link do comprovante não é guardado.
+ *
+ * Nenhum comando paga nada: o script só chama `POST /links` e `POST /payment_check`.
+ * Todo pagamento é feito à mão, no navegador ou no app do banco, por quem testa.
  */
 
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -97,13 +106,27 @@ export function buildPaymentCheckBody(input: { handle: string; orderNsu: string;
   return JSON.stringify({ handle: input.handle, order_nsu: input.orderNsu, transaction_nsu: input.transactionNsu, slug: input.slug });
 }
 
+/** Só os campos documentados do `payment_check`: nada de dado de quem pagou. */
+export function pickPaymentCheck(body: unknown) {
+  if (!body || typeof body !== "object") return body;
+  const allowed = ["success", "paid", "amount", "paid_amount", "installments", "capture_method"];
+  const source = body as Record<string, unknown>;
+  return Object.fromEntries(allowed.filter((key) => key in source).map((key) => [key, source[key]]).concat([["outrosCampos", Object.keys(source).filter((key) => !allowed.includes(key))]]));
+}
+
+/** Tira o que um terminal acrescenta ao colar (marcadores de colagem, escapes) e as bordas. */
+export function cleanPastedSecret(value: string) {
+  return value.replace(/\u001b\[20[01]~/g, "").replace(/\u001b\[[0-9;]*[A-Za-z]/g, "").trim();
+}
+
 /** Recusa gravar ou mostrar qualquer coisa que contenha a chave. */
 export function assertNoSecret(text: string, secret: string | null) {
   if (secret && secret.length >= 8 && text.includes(secret)) throw new Error("Bloqueado: o conteúdo continha a chave e não foi gravado nem exibido.");
   return text;
 }
 
-function validKey(key: string) {
+function validKey(raw: string) {
+  const key = cleanPastedSecret(raw);
   if (!/^[\x21-\x7e]{8,256}$/.test(key)) throw new Error("Chave vazia ou com caracteres inválidos. Nada foi enviado.");
   return key;
 }
@@ -121,6 +144,7 @@ function fileFor(deps: Deps, name: string) {
 
 function save(deps: Deps, name: string, data: Saved, secret: string | null) {
   if (!existsSync(deps.dir)) mkdirSync(deps.dir, { recursive: true, mode: 0o700 });
+  chmodSync(deps.dir, 0o700);
   const text = assertNoSecret(`${JSON.stringify(data, null, 2)}\n`, secret);
   const path = fileFor(deps, name);
   writeFileSync(path, text, { mode: 0o600 });
@@ -212,7 +236,8 @@ export async function run(argv: string[], deps: Deps) {
 
   if (command === "consultar" || command === "controle") {
     const original = load(deps, label ?? "");
-    const returned = parseReturnUrl(rest.find((item) => !item.startsWith("--")) ?? "");
+    if (rest.some((item) => /^https?:/i.test(item))) throw new Error("Não passe a URL no comando (ela ficaria no histórico). Rode sem ela e cole quando o script pedir.");
+    const returned = parseReturnUrl(await deps.readLine("Cole a URL inteira da barra do navegador, depois do pagamento: "));
     if (returned.orderNsu !== original.orderNsu) throw new Error(`O order_nsu do retorno não é o do link "${label}". Nada foi consultado.`);
     const handle = await handleOf(deps);
     const withKey = rest.includes("--com-chave");
@@ -221,9 +246,20 @@ export async function run(argv: string[], deps: Deps) {
     const body = buildPaymentCheckBody({ handle, orderNsu: returned.orderNsu, transactionNsu: returned.transactionNsu, slug });
     const reply = await send(deps, "/payment_check", body, key);
     const name = `${label}-${command}${withKey ? "-com-chave" : ""}-${deps.now().toISOString().replace(/\D/g, "").slice(0, 14)}`;
-    const path = save(deps, name, { rotulo: label, tipo: command, registradoEm: stamp(), comChave: withKey, slugAlterado: command === "controle", meioDePagamento: returned.captureMethod, pedido: body, resposta: reply }, key);
+    const path = save(deps, name, { rotulo: label, tipo: command, registradoEm: stamp(), comChave: withKey, slugAlterado: command === "controle", meioDePagamento: returned.captureMethod, identificadores: { orderNsu: returned.orderNsu, transactionNsu: returned.transactionNsu, slug: returned.slug }, pedido: body, resposta: { ...reply, corpo: pickPaymentCheck(reply.corpo) } }, key);
     const body2 = reply.corpo as Record<string, unknown> | null;
     deps.log(assertNoSecret(`HTTP ${reply.status} — paid=${String(body2?.paid)} amount=${String(body2?.amount)} paid_amount=${String(body2?.paid_amount)}\nRegistro: ${path}`, key));
+    return;
+  }
+
+  if (command === "anotar") {
+    if (!LABEL.test(label ?? "")) throw new Error("Rótulo inválido: use t1 a t7, com letra opcional (ex.: t3b).");
+    const result = (await deps.readLine("Resultado (aprovado, reprovado ou informativo): ")).trim().toLowerCase();
+    if (!["aprovado", "reprovado", "informativo"].includes(result)) throw new Error("Use aprovado, reprovado ou informativo.");
+    const note = (await deps.readLine("O que aconteceu (uma linha, sem dados pessoais): ")).trim().slice(0, 500);
+    if (!note) throw new Error("Anotação vazia.");
+    const path = save(deps, `${label}-anotacao-${deps.now().toISOString().replace(/\D/g, "").slice(0, 14)}`, { rotulo: label, tipo: "anotar", registradoEm: stamp(), resultado: result, anotacao: note }, null);
+    deps.log(`Anotado: ${result}\nRegistro: ${path}`);
     return;
   }
 
@@ -232,12 +268,13 @@ export async function run(argv: string[], deps: Deps) {
     for (const file of readdirSync(deps.dir).filter((item) => item.endsWith(".json")).sort()) {
       const data = JSON.parse(readFileSync(join(deps.dir, file), "utf8")) as Saved & { resposta?: { status?: number; corpo?: Record<string, unknown> }; linkUrl?: string | null; validUntil?: string; mesmoLinkDoOriginal?: boolean };
       const reply = data.resposta?.corpo ?? {};
+      if (data.tipo === "anotar") { deps.log(`${file}: anotação ${String(data.resultado)} — ${String(data.anotacao)}`); continue; }
       deps.log(`${file}: ${data.tipo} HTTP ${data.resposta?.status}${data.linkUrl ? ` link ${data.linkUrl}` : ""}${data.validUntil ? ` até ${data.validUntil}` : ""}${data.mesmoLinkDoOriginal !== undefined ? ` mesmo=${data.mesmoLinkDoOriginal}` : ""}${"paid" in reply ? ` paid=${String(reply.paid)} amount=${String(reply.amount)} paid_amount=${String(reply.paid_amount)}` : ""}`);
     }
     return;
   }
 
-  throw new Error("Comandos: simular, criar, repetir, variar, consultar, controle, resumo. Veja docs/infinitepay-homologacao-real.md.");
+  throw new Error("Comandos: simular, criar, repetir, variar, consultar, controle, anotar, resumo. Veja docs/infinitepay-homologacao-real.md.");
 }
 
 /** Leitura sem eco: cada tecla é consumida e nada é escrito na tela. */
@@ -252,7 +289,7 @@ function readSecretFromTty(prompt: string) {
     input.setEncoding("utf8");
     const onData = (chunk: string) => {
       for (const char of chunk) {
-        if (char === "\r" || char === "\n") { finish(); resolve(value); return; }
+        if (char === "\r" || char === "\n") { finish(); resolve(cleanPastedSecret(value)); return; }
         if (char === "\u0003") { finish(); reject(new Error("Cancelado.")); return; }
         if (char === "\u007f" || char === "\b") value = value.slice(0, -1);
         else value += char;
