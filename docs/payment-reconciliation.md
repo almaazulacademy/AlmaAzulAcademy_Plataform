@@ -29,7 +29,7 @@
 
 ## Integração com o PR de idempotência (#78)
 
-Ordem: migration e merge do #78, depois este. Ao atualizar esta branch, `git merge origin/main` (sem reescrever histórico).
+O #78 foi mergeado em 02/12/2026 (`77f67b5`) e trazido para esta branch por merge; só o `CHANGELOG.md` conflitou.
 
 | Área | #78 | Este | Conflito |
 | --- | --- | --- | --- |

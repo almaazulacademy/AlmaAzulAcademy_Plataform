@@ -2,7 +2,7 @@
 
 [Pagamentos](payments.md) · [Cupons](discount-coupons.md)
 
-**Estado: PR draft. Migration `202612020001_reservation_checkout_idempotency.sql` não aplicada.**
+**Estado: em produção desde 02/12/2026** (migration aplicada em 01/12, 19h55, com `CHECKOUT_POSTCHECK_OK`; PR #78 mergeado em `77f67b5`, deploy às 10h26).
 
 ## Diagnóstico
 
