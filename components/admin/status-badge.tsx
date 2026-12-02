@@ -38,7 +38,8 @@ const labels: Record<string, string> = {
   AWAITING_RESCHEDULE: "Aguardando reagendamento",
   PENDING: "Pendente",
   PAID: "Pago",
-  NOT_PAID: "Não pago",
+  // A InfinitePay não afirma que um pedido não foi pago: só sabemos que não confirmamos.
+  NOT_PAID: "Sem pagamento confirmado",
   PAID_AFTER_EXPIRATION: "Pago após expirar",
   SYNCED: "Sincronizado",
   FAILED: "Erro",

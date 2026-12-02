@@ -2,7 +2,7 @@
 
 [Pagamentos](payments.md) · [Cupons](discount-coupons.md)
 
-**Estado: PR draft. Migration `202612020001_reservation_checkout_idempotency.sql` não aplicada.**
+**Estado: em produção desde 02/12/2026** (migration aplicada em 01/12, 19h55, com `CHECKOUT_POSTCHECK_OK`; PR #78 mergeado em `77f67b5`, deploy às 10h26).
 
 ## Diagnóstico
 
@@ -38,7 +38,7 @@ A concessão dura 45 s: 20 s do gateway no teto + duas gravações de até 8 s (
 
 ## Limites
 
-- A InfinitePay não oferece, nesta integração, chave de idempotência nem cancelamento de link. Depois de um timeout, o link da primeira chamada pode existir lá: não é gravado nem entregue, aponta para a mesma reserva e, se fosse pago, confirmaria essa reserva.
+- A InfinitePay não cancela link. Pela documentação oficial, uma requisição idêntica *pode* devolver o mesmo link, sem garantia. Depois de um timeout, o link da primeira chamada pode existir lá: não é gravado nem entregue, aponta para a mesma reserva e, se fosse pago, confirmaria essa reserva.
 - `MISMATCH` não cancela a reserva anterior: ela pode ter um link entregue em outra aba. A vaga volta no vencimento.
 - Recarregar a página cria outra chave: um pedido novo é uma reserva nova, como antes.
 - `CANCELLED` por um administrador continua fora da reconciliação, como antes.

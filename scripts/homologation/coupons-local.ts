@@ -170,10 +170,12 @@ async function scenario(input: Record<string, unknown>) {
   if (input.action === "book") {
     sequence += 1;
     const cpf = String(72_000_000_000 + sequence);
-    return fx.call(
+    const booked = await fx.call(
       `public.create_pre_reservation_with_coupon($1::uuid, $2, $3, $4, $5, $6, null, gen_random_uuid(), $7)`,
       [text("sessionId"), `Cliente Fictício ${sequence}`, cpf, `+55619${cpf.slice(-8)}`, `cliente${sequence}@teste.local`, Number(input.quantity ?? 1), text("code")],
     );
+    await fx.call(`public.attach_payment_checkout($1::uuid, 'INFINITEPAY', '', 'https://checkout.teste/ficticio')`, [booked.reservationId]);
+    return booked;
   }
   if (input.action === "pay") return fx.call(`public.confirm_reservation_payment($1::uuid, 'INFINITEPAY', $2, $3, 'https://recibo.teste/1', '{}'::jsonb)`, [text("reservationId"), `tx-${text("reservationId")}`, Number(input.cents)]);
   if (input.action === "late") return fx.call(`public.reconcile_reservation_payment($1::uuid, 'INFINITEPAY', $2, $3, '', '{}'::jsonb)`, [text("reservationId"), `tx-late-${text("reservationId")}`, Number(input.cents)]);
@@ -186,6 +188,15 @@ async function scenario(input: Record<string, unknown>) {
     faults.set(text("rpc"), { code: text("code"), message: text("message"), delayMs: Number(input.delayMs ?? 0), times: Number(input.times ?? 1) });
     return { ok: true };
   }
+  if (input.action === "reference") {
+    const id = await fx.call(`public.record_payment_reference($1::uuid, $2, $3, 'WEBHOOK')`, [text("reservationId"), text("tx"), `slug-${text("tx")}`]);
+    if (input.exhaust) await fx.rows(`update public.payment_references set attempts = 12 where id = $1::uuid`, [id]);
+    return { id, alert: await fx.call(`public.settle_payment_reference($1::uuid, $2, $3)`, [id, text("verdict"), input.cents === undefined ? null : Number(input.cents)]) };
+  }
+  if (input.action === "reserve") return fx.reserve(await fx.makeSession(fx.IMERSAO.id, { price: 7000 }), Number(input.quantity ?? 1));
+  if (input.action === "manual") return fx.call(`public.admin_confirm_reservation($1::uuid, $2::uuid, 'Pix por fora')`, [ACCOUNTS[0].id, text("reservationId")]);
+  if (input.action === "reservation") return fx.one(`select status, total_cents, updated_at from public.reservations where id = $1::uuid`, [text("reservationId")]);
+  if (input.action === "audit-payments") return fx.rows(`select action, actor_user_id, reason, metadata from public.admin_audit_log where action like 'PAYMENT_ALERT%' order by created_at`);
   if (input.action === "audit") return fx.rows(`select action, entity_id, actor_user_id, reason, metadata from public.admin_audit_log where entity_type = 'COUPON' order by created_at desc limit 50`);
   throw new Error("ação desconhecida");
 }

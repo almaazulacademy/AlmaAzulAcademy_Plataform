@@ -52,6 +52,8 @@ type PaymentNotification = {
    * isso acontece depois da resposta HTTP, via `after()`.
    */
   deferSideEffects?: boolean;
+  /** Par já guardado em `payment_references`, quando quem chama é a fila. */
+  referenceId?: string;
 };
 
 export type ConfirmationOutcome =
@@ -65,6 +67,10 @@ export type ConfirmationOutcome =
   | "NO_CAPACITY"
   /** A InfinitePay não reconhece o pagamento como pago. Estado legítimo (Pix aguardando). */
   | "NOT_PAID"
+  /** O gateway não reconheceu o pagamento, o que não prova que ele não existe. */
+  | "INCONCLUSIVE"
+  /** Falta a transação ou o slug: não há o que perguntar ao gateway. */
+  | "MISSING_IDENTIFIERS"
   /** Valor cobrado abaixo do total da reserva. */
   | "AMOUNT_MISMATCH"
   /** order_nsu não corresponde a nenhuma reserva. */
@@ -139,7 +145,7 @@ function result(outcome: ConfirmationOutcome): ConfirmationResult {
   return {
     outcome,
     confirmed: outcome === "CONFIRMED" || outcome === "ALREADY_CONFIRMED" || outcome === "RECONCILED",
-    retryable: outcome === "PROVIDER_UNAVAILABLE" || outcome === "NOT_PAID",
+    retryable: outcome === "PROVIDER_UNAVAILABLE" || outcome === "NOT_PAID" || outcome === "INCONCLUSIVE",
     definitivelyUnpaid: outcome === "NOT_PAID",
     needsReview: outcome === "NO_CAPACITY" || outcome === "AMOUNT_MISMATCH",
   };
@@ -203,7 +209,56 @@ export async function confirmPaymentWithJobs(
   return { result: confirmation, settle };
 }
 
+/**
+ * Guarda o par antes de consultar e registra o resultado depois. Nunca lança nem
+ * muda o desfecho: sem a migration, ou com o banco recusando, a confirmação segue.
+ */
 async function runConfirmation(
+  notification: PaymentNotification,
+  ports: ConfirmationPorts,
+): Promise<ConfirmationResult> {
+  const admin = ports.admin !== undefined ? ports.admin : getSupabaseAdminClient();
+  let referenceId = notification.referenceId ?? null;
+  if (!referenceId && admin && notification.transactionId && notification.invoiceSlug) {
+    try {
+      const saved = await admin.rpc("record_payment_reference", {
+        p_reservation_id: notification.orderId,
+        p_transaction_id: notification.transactionId,
+        p_invoice_slug: notification.invoiceSlug,
+        p_source: notification.source ?? "WEBHOOK",
+      });
+      referenceId = !saved.error && typeof saved.data === "string" ? saved.data : null;
+    } catch {
+      referenceId = null;
+    }
+  }
+
+  const confirmation = await verifyAndConfirm(notification, ports);
+
+  // Reserva já confirmada, em Stand-by ou cancelada não passou pelo gateway aqui: o
+  // par fica pendente e a fila confere se é um segundo pagamento.
+  const verdict = REFERENCE_VERDICTS[confirmation.outcome];
+  if (referenceId && admin && verdict) {
+    try {
+      await admin.rpc("settle_payment_reference", { p_reference_id: referenceId, p_verdict: verdict, p_charged_cents: null });
+    } catch {
+      // O par continua pendente: a fila tenta de novo.
+    }
+  }
+  return confirmation;
+}
+
+const REFERENCE_VERDICTS: Partial<Record<ConfirmationOutcome, "APPROVED" | "INCONCLUSIVE" | "ERROR" | "MISMATCH">> = {
+  CONFIRMED: "APPROVED",
+  RECONCILED: "APPROVED",
+  NO_CAPACITY: "APPROVED",
+  AMOUNT_MISMATCH: "MISMATCH",
+  INCONCLUSIVE: "INCONCLUSIVE",
+  NOT_PAID: "INCONCLUSIVE",
+  PROVIDER_UNAVAILABLE: "ERROR",
+};
+
+async function verifyAndConfirm(
   notification: PaymentNotification,
   ports: ConfirmationPorts,
 ): Promise<ConfirmationResult> {
@@ -276,7 +331,8 @@ async function runConfirmation(
   // Deixa rastro do que chegou antes de qualquer verificação. Sem isso, um webhook
   // que falha some sem deixar histórico — foi exatamente o que impediu o diagnóstico
   // dos casos anteriores.
-  await recordAttempt(admin, requestId, {
+  // A fila não é um aviso do gateway: gravar aqui criaria um "sinal" a cada consulta.
+  if (source !== "RECONCILIATION") await recordAttempt(admin, requestId, {
     reservationId: reservation.id,
     provider: provider.name,
     providerEventId: `${notification.transactionId || invoiceSlug || requestId}:received`,
@@ -342,7 +398,7 @@ async function runConfirmation(
     // erro do nosso lado. Com a janela de segurança, esse veredito libera a
     // vaga. Falha de rede, timeout, resposta ilegível e configuração ausente não
     // são prova de não pagamento: são incerteza, e incerteza segura a vaga.
-    return result("PROVIDER_UNAVAILABLE");
+    return result(code === "MISSING_IDENTIFIERS" ? "MISSING_IDENTIFIERS" : "PROVIDER_UNAVAILABLE");
   }
 
   const durationMs = Date.now() - startedAt;
@@ -359,18 +415,19 @@ async function runConfirmation(
     requestId, source, step: verified.paid ? "PAYMENT_APPROVED" : "PAYMENT_NOT_APPROVED",
     outcome: "OK", orderId: notification.orderId, providerReference: invoiceSlug,
     providerEventId: notification.transactionId, durationMs, stage: "payment_check",
-    payload: verified.paid ? { charged_amount_cents: verified.chargedAmountCents } : {},
+    // O que o gateway respondeu, para investigar depois o que não conciliou.
+    payload: verified.paid ? { charged_amount_cents: verified.chargedAmountCents } : { inconclusive: Boolean(verified.inconclusive), gateway: sanitizePaymentPayload(verified.raw) },
   }, admin);
 
   if (!verified.paid) {
-    await recordAttempt(admin, requestId, {
+    if (source !== "RECONCILIATION") await recordAttempt(admin, requestId, {
       reservationId: reservation.id,
       provider: provider.name,
       providerEventId: `${notification.transactionId || requestId}:unpaid`,
       eventType: "PAYMENT_NOT_CONFIRMED",
       payload: { ...sanitizedPayload, request_id: requestId },
     });
-    return result("NOT_PAID");
+    return result(verified.inconclusive ? "INCONCLUSIVE" : "NOT_PAID");
   }
 
   const receiptUrl = verified.receiptUrl ?? notification.receiptUrl ?? "";

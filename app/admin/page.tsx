@@ -16,11 +16,12 @@ import {
 
 import { BaseComparison, BaseDashboardTabs } from "@/components/admin/base-dashboard";
 import { AdminPageHeader } from "@/components/admin/page-header";
+import { PaymentAlertsPanel } from "@/components/admin/payment-alerts-panel";
 import { PaymentReviewPanel } from "@/components/admin/payment-review-panel";
 import { AdminErrorState } from "@/components/admin/states";
 import { buttonVariants } from "@/components/ui/button";
 import { requireAdmin } from "@/lib/admin/auth";
-import { getAdminBaseDashboard, getAdminDashboard, getPaymentsNeedingReview, listAdminBases } from "@/lib/admin/data";
+import { getAdminBaseDashboard, getAdminDashboard, getPaymentsNeedingReview, listPaymentAlerts, listAdminBases } from "@/lib/admin/data";
 import type { PaymentReviewReport } from "@/lib/admin/types";
 import { formatAdminDateTime, formatCurrency } from "@/lib/admin/format";
 import { formatSessionDateTime } from "@/lib/sessions/date-time";
@@ -55,10 +56,12 @@ export default async function AdminDashboardPage() {
     // A fila de revisão é informação secundária: se a migration de
     // confiabilidade ainda não estiver aplicada neste ambiente, o dashboard
     // continua abrindo normalmente com a lista vazia.
+    // Falha de leitura nunca pode parecer "sem alertas". Só a migration ausente esconde a área.
+    const paymentAlerts = await listPaymentAlerts(context.profile.userId).catch(() => null);
     const review: PaymentReviewReport = await getPaymentsNeedingReview(context.profile.userId).catch(() => ({
       items: [], orphanWebhooks: [], webhookFailures: 0, generatedAt: null,
     }));
-    const pendingReview = metrics.paymentReview.needsReview
+    const pendingReview = (paymentAlerts?.length ?? 0) + metrics.paymentReview.needsReview
       + metrics.paymentReview.approvedNoCapacity
       + metrics.paymentReview.webhookFailures;
 
@@ -72,6 +75,7 @@ export default async function AdminDashboardPage() {
         />
         <BaseDashboardTabs bases={bases} current={null} />
 
+        <PaymentAlertsPanel alerts={paymentAlerts ?? []} unavailable={paymentAlerts === null} canResolve={context.profile.role === "ADMIN"} />
         <section className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Indicadores do painel">
           <article className="rounded-3xl bg-ink p-6 text-white sm:col-span-2">
             <div className="flex items-start justify-between gap-4">

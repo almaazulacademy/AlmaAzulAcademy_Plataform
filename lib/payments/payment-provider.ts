@@ -29,6 +29,11 @@ export type VerifyPaymentRequest = {
 export type VerifiedPayment = {
   paid: boolean;
   /**
+   * `paid: false` sem certeza: o gateway não distingue "não pago" de "estes dados
+   * não batem". Nunca pode liberar vaga nem encerrar a conferência.
+   */
+  inconclusive?: boolean;
+  /**
    * Valor que quita a reserva, em centavos. Quando o pagamento está quitado é
    * sempre `expectedAmountCents`: é ele que a RPC de confirmação compara com
    * `reservations.total_cents`, e essa igualdade é um invariante do banco.
