@@ -4,7 +4,7 @@
 
 - **A fila nunca reconhecia pagamento**: a InfinitePay exige transação e slug, e eles não eram guardados. Agora webhook e retorno guardam o par antes de decidir, e só se consulta com ele. Resposta sem certeza não libera vaga; consulta não renova consulta; antigas não ocupam o lote.
 - **Alertas** para segundo pagamento, pagamento em reserva cancelada e casos sem resposta. Conferir não altera reserva nem pagamento.
-- **Migration `202612030001_payment_references.sql`, não aplicada**; histórico intocado. Detalhes em [docs/payment-reconciliation.md](docs/payment-reconciliation.md).
+- **Migration `202612030001_payment_references.sql`, aplicada em produção em 02/12/2026**; histórico intocado. Detalhes em [docs/payment-reconciliation.md](docs/payment-reconciliation.md).
 
 ## Reservas — idempotência do link de pagamento (fase 4A)
 

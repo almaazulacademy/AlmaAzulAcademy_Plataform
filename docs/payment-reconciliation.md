@@ -2,7 +2,7 @@
 
 [Pagamentos](payments.md)
 
-**Estado: PR draft. Migration `202612030001_payment_references.sql` não aplicada.** Sem ela, webhook e retorno confirmam como hoje e a fila fica desligada.
+**Estado: migration `202612030001_payment_references.sql` aplicada em produção em 02/12/2026 às 10:47 (BRT), com `PAYMENT_REFERENCES_POSTCHECK_OK`; nenhuma reserva, pagamento ou função existente mudou.** Sem a migration, webhook e retorno confirmam como antes e a fila fica desligada.
 
 ## Causa
 
@@ -26,6 +26,8 @@
 ## Aplicação (com autorização)
 
 `payment_references_preflight.sql` → migration em `begin;` + `set local lock_timeout = '5s';` … `commit;` → `payment_references_postcheck.sql` → merge. A migration sozinha é inerte. Rollback remove as funções e guarda a tabela.
+
+Em produção (02/12/2026): preflight OK às 10:47:15, migration às 10:47:51 (SHA-256 `0059b1cd…`, do commit `a399422`), postcheck OK. Entre um e outro, só uma venda real e a reconciliação antiga, sem mudança de estado.
 
 ## Integração com o PR de idempotência (#78)
 
