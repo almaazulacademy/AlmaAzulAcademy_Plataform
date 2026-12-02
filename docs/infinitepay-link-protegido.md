@@ -2,7 +2,7 @@
 
 [Idempotência do link](reservation-checkout-idempotency.md) · [Reconciliação](payment-reconciliation.md)
 
-**Estado (02/12/2026): PR draft. Migration `202612040001_reservation_checkout_link_protection.sql` não aplicada. `INFINITEPAY_LINK_OPTIONS` e `INFINITEPAY_API_KEY` ausentes.** A arquitetura aprovada (decisões D1–D5) está em `docs/infinitepay-links-unicos.md`, no PR #80.
+**Estado (02/12/2026): PR draft. Migration `202612040001_reservation_checkout_link_protection.sql` não aplicada. `INFINITEPAY_LINK_OPTIONS` e `INFINITEPAY_API_KEY` ausentes.** A arquitetura aprovada (decisões D1–D5) está em [infinitepay-links-unicos.md](infinitepay-links-unicos.md) (PR #80, na main desde 02/12/2026).
 
 ## O que muda
 
