@@ -183,7 +183,7 @@ Regra aprovada: o cupom pode exigir um número mínimo de participantes **no mes
 
 | Área | Impacto |
 | --- | --- |
-| Banco | `coupons.min_quantity integer not null default 1 check (min_quantity between 1 and 20)` (20 é o máximo por reserva no banco e no formulário; um mínimo acima das vagas da turma simplesmente não se aplica)`; cupons existentes ficam com 1 e não mudam. Nova recusa `COUPON_MIN_QUANTITY` em `coupon_rejection`, usada pela prévia e de novo dentro da criação da pré-reserva (com a turma travada). `coupon_redemptions` passa a congelar o mínimo vigente. Depois do primeiro uso, o mínimo fica travado como o percentual |
+| Banco | `coupons.min_quantity integer not null default 1 check (min_quantity between 1 and 20)` (20 é o máximo por reserva no banco e no formulário; um mínimo acima das vagas da turma simplesmente não se aplica); cupons existentes ficam com 1 e não mudam. Nova recusa `COUPON_MIN_QUANTITY` em `coupon_rejection`, usada pela prévia e de novo dentro da criação da pré-reserva (com a turma travada). `coupon_redemptions` passa a congelar o mínimo vigente. Depois do primeiro uso, o mínimo fica travado como o percentual |
 | Desconto | igual para todos os participantes do pedido (unitário com desconto × quantidade). Compras separadas não somam |
 | Mínimo de cobrança | o total final continua ≥ R$ 1,00; abaixo disso, `COUPON_BELOW_MIN_CHARGE` |
 | Painel | campo "Mínimo de participantes por reserva" no formulário (padrão 1, inteiro ≥ 1), coluna na lista e no detalhe; edição concorrente pela mesma trava de versão |
