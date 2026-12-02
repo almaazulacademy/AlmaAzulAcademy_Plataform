@@ -3,104 +3,173 @@
 [Roteiro T1–T7](infinitepay-homologacao-real.md) · [Link protegido (4B-1)](infinitepay-link-protegido.md)
 
 **Estado (02/12/2026):**
-- PR draft. Nada foi publicado.
+- PR draft #83, segunda rodada, com as correções da revisão técnica. Nada foi publicado.
 - `INFINITEPAY_HOMOLOGATION_ENABLED` está ausente.
 - A página existe para o dono da conta fazer T1–T7 só pelo navegador e pelo celular, sem Terminal e sem ver a API Key.
 
-Ela substitui, para esse uso, o script de Terminal (`pnpm homologation:infinitepay`). O script continua no repositório.
-
 ## Por que no servidor de Production
 
-A `INFINITEPAY_API_KEY` foi cadastrada como **Sensitive e só em Production**. A Vercel não deixa ninguém ler o valor de volta; ele só existe no servidor em execução. Para usá-la sem revelá-la, a chamada à InfinitePay precisa partir de lá.
-
-A chave só chega a um deployment feito **depois** do cadastro. Por isso a publicação desta página também é o que torna a chave disponível no servidor.
+A `INFINITEPAY_API_KEY` foi cadastrada como Sensitive e só em Production. A Vercel não deixa ninguém ler o valor de volta: ele só existe no servidor em execução, e só num deployment feito **depois** do cadastro. Por isso a chamada à InfinitePay parte de lá.
 
 ## Arquitetura
 
 | Peça | Papel |
 | --- | --- |
-| `lib/admin/infinitepay-homologation.ts` | Núcleo sem Next: régua de acesso, validação, limites, pedido à InfinitePay, retorno e estado cifrado |
-| `lib/admin/infinitepay-homologation-server.ts` | Liga o núcleo ao servidor: chave, handle, cookies |
-| `lib/admin/http.ts` → `authorizeHomologationApi()` | Régua das rotas: variável desligada → 404; sem sessão → 401; não ADMIN → 403 |
-| `POST /api/admin/homologacao-infinitepay` | Ações: `criar` (t1, t3, t4, t5), `repetir` (T2), `variar` (T2b), `consultar` e `anotar` |
-| `GET /api/admin/homologacao-infinitepay/retorno` | Volta da InfinitePay depois de um pagamento |
+| `lib/admin/infinitepay-homologation.ts` | Núcleo sem Next e sem Supabase: listas fechadas, estado, limites, pedidos à InfinitePay, retorno |
+| `lib/admin/infinitepay-homologation-http.ts` | Request → Response: régua de acesso, cookies e redirecionamentos (testado de verdade) |
+| `lib/admin/infinitepay-homologation-server.ts` | Liga à chave, à handle, à sessão e à origem. Sessão e origem são carregadas só quando a variável está ligada |
 | `/admin/homologacao-infinitepay` | Página: um cartão por teste. Fora do menu e `noindex` |
+| `POST /admin/homologacao-infinitepay/acao` | `preparar`, `enviar`, `descartar`, `repetir` (T2), `variar` (T2b), `consultar`, `anotar`, `reiniciar` |
+| `GET /admin/homologacao-infinitepay/retorno` | Volta da InfinitePay depois de um pagamento |
 
-### Estado sem banco e sem migration
+As duas rotas ficam **sob o caminho da página**, não em `/api/admin`. Assim, o cookie da homologação nunca acompanha outras requisições: o site público, o checkout e o resto do painel não o recebem. O middleware do painel exige sessão em `/admin/*` antes da rota.
 
-Links, identificadores da transação, consultas e anotações ficam em **cookies HttpOnly cifrados**: AES-256-GCM, um cookie por teste, validade de 24 h.
+### Régua de acesso (em toda rota, nesta ordem)
 
-- **Chave de cifra:** derivada da API Key (HKDF), que já é o segredo do servidor. Trocar a chave apaga o estado, e o cookie não revela a chave.
-- **Presos ao usuário e ao teste:** o dado autenticado da cifra inclui o nome do cookie e o id do administrador. Um cookie copiado de outra pessoa, de outro teste ou adulterado vira estado vazio.
-- **Invisível ao navegador:** ele não lê nada (HttpOnly). A URL não carrega identificador de transação: a volta da InfinitePay guarda os identificadores no cookie e redireciona para a página sem eles.
-- **Comprovante:** o link do comprovante (`receipt_url`) é descartado.
+1. Middleware: sem sessão, redireciona para o login.
+2. Variável desligada: 404, antes de consultar a sessão.
+3. Sem sessão: 401 na ação; no retorno, redireciona para o login sem parâmetros.
+4. Papel diferente de ADMIN: 403.
+5. `POST` de outra origem ou sem `Origin`: 403. Corpo acima de 4 KB: 413.
+6. O núcleo confere tudo de novo.
 
-**Desvantagem:** limpar os cookies, ou trocar de navegador, perde o histórico daquela sessão. A venda continua em Suas vendas, e o relatório final registra os resultados.
+### Envio em dois passos (resultado desconhecido nunca vira identificador novo)
 
-### Pedido à InfinitePay
+1. **`preparar`** grava no estado o pedido, sem falar com ninguém:
+   - `order_nsu` = `homolog-4b-<teste>-<sessão>-<sequência>`, determinístico;
+   - validade arredondada ao minuto seguinte, para que duas preparações quase simultâneas resultem no mesmo pedido.
+2. **`enviar`** manda **exatamente** esses bytes. O hash é conferido; se a configuração mudou, recusa.
+3. **Resultado do envio:**
 
-- R$ 1,00 fixo, um item, `single_payment: true` e `valid_until` com fuso.
-- Validade fixa no servidor: T1 e T3 60 min, T4 5 min, T5 3 min.
-- `order_nsu` = `homolog-4b-<teste>-<horário>-<aleatório>`.
-- `redirect_url` = a rota de retorno. **Sem** `webhook_url`/`webhook`, `customer` ou `discounts`.
-- T2 reenvia o pedido do T1 byte a byte (o hash é conferido). T2b muda só a validade, +1 min.
-- A consulta `payment_check` vai sem chave, como o site faz, ou com chave/controle no T6. Só os campos documentados são guardados; outros campos aparecem só pelo nome.
+   | Resultado | Quando |
+   | --- | --- |
+   | `SUCESSO` | 2xx com link https válido |
+   | `DEFINITIVA` | 400, 401, 403, 404 ou 422: a InfinitePay disse que não criou |
+   | `INCONCLUSIVA` | todo o resto: timeout, rede, 5xx, 408, 429, 2xx sem link, resposta ilegível |
 
-## Controles de segurança
+4. **Depois de um resultado inconclusivo**, ou de um pedido preparado há mais de 1 minuto sem resultado registrado (a resposta pode ter se perdido no caminho até o navegador):
+   - não se prepara outro;
+   - só se **reenvia o mesmo pedido**, com confirmação explícita (`resend: true`);
+   - ou se **descarta**, digitando `DESCARTAR`. Não é possível descartar um pedido que já tem link ou retorno de pagamento.
+5. **Limites:** até 3 envios por pedido. Não reenvia se faltam menos de 2 min de validade. Até 2 descartes por teste.
 
-| Exigência | Como |
+**Recuperação quando a resposta não chegou ao navegador:** o pedido preparado já está no cookie, porque a preparação respondeu antes do envio. Depois de recarregar, a página mostra "resultado desconhecido" e oferece reenviar o mesmo pedido ou descartar.
+
+**Não presumimos idempotência da InfinitePay.** Reenviar o mesmo pedido pode devolver o mesmo link ou criar outro; isso é exatamente o que o T2 mede.
+
+### Estado: cookies cifrados, restritos e pequenos
+
+- **Um cookie por teste mais um principal.** Conteúdo em JSON comprimido e cifrado com AES-256-GCM. A chave de cifra é derivada da API Key (HKDF). O dado autenticado inclui o nome do cookie e o id do administrador: cookie de outra pessoa, de outro teste ou adulterado não decifra.
+- **Atributos:** `HttpOnly`, `SameSite=Lax` (a volta da InfinitePay é navegação de outro site) e `Secure` em produção. `Path=/admin/homologacao-infinitepay`.
+- **Vencimento único:** todos os cookies vencem juntos, 24 h depois do início da sessão. Escrever de novo não renova.
+- **Teto preventivo:** 7.000 bytes para todos os cookies da homologação juntos, conferido **antes** de gravar. Se passar, encurta primeiro o histórico do teste alterado (consultas, repetições, anotação); se ainda passar, recusa e avisa.
+
+| Tamanho dos cookies da homologação | Antes | Depois |
+| --- | --- | --- |
+| Pior caso T1–T7 completo | ≈ 21.518 bytes | **4.500 bytes** |
+| Onde vão | todas as requisições do domínio (`Path=/`) | só página, ação e retorno da homologação |
+| Com os cookies de login (≈ 1–3 KB) | > 16 KB, com risco de erro 431 em todo o site | ≈ 7,5 KB, só nas rotas da homologação |
+
+- **Classificação do estado:**
+  - **INICIAL:** sem cookies.
+  - **VÁLIDO:** tudo decifra e é da mesma sessão.
+  - **INCONSISTENTE:**
+    - algum cookie ilegível ou adulterado;
+    - de outra sessão;
+    - sessão vencida;
+    - um teste que a sessão registra e cujo cookie sumiu.
+
+  Inconsistente bloqueia **tudo**, inclusive anotar, até um **reinício explícito**: marcar "Conferi Suas vendas" e digitar `REINICIAR`. O reinício apaga os cookies, inclusive resíduos do mesmo nome em `Path=/`.
+- **Limitação:** apagar todos os cookies é indistinguível do começo, porque não há estado no servidor. A página sempre avisa para conferir Suas vendas antes de recomeçar.
+
+### Retorno da InfinitePay
+
+- **Validação:** teste de lista fechada; `order_nsu` igual ao do pedido preparado nesta sessão; identificadores no formato `[A-Za-z0-9._:-]{1,128}`; meio de pagamento `[a-z_]{0,32}`.
+- **O que guarda:** só `transaction_nsu`, `slug` e o meio de pagamento, cifrados. O link do comprovante (`receipt_url`) é descartado.
+- **O retorno não prova pagamento.** Ele consulta o `payment_check` sem chave, como o site faz, e a página diz isso explicitamente. Um retorno também prova que o link existiu, mesmo se a resposta do envio se perdeu.
+- **Segunda transação no mesmo link:** vira alarme e não substitui a primeira.
+- **Redirecionamento:** para a página, já sem parâmetros (`303`), com `Cache-Control: no-store` e `Referrer-Policy: no-referrer`. O destino é sempre interno e fixo, sem redirecionamento aberto.
+
+**O que continua aparecendo fora da aplicação:**
+- a URL de retorno completa, com `order_nsu`, `transaction_nsu`, `slug` e `receipt_url`, fica no histórico do navegador;
+- ela **pode** aparecer nos registros de requisições da Vercel; não temos controle sobre isso.
+
+A aplicação não grava nem registra esses valores: os logs só têm códigos `[homologacao-4b] …`, e o middleware registra só o caminho. A exposição foi **reduzida, não eliminada**.
+
+### Concorrência
+
+| Cenário | O que acontece |
 | --- | --- |
-| Desligada por padrão | Sem `INFINITEPAY_HOMOLOGATION_ENABLED=true`, a página dá "não encontrada" e as rotas respondem 404 antes de qualquer outra checagem |
-| Só o ADMIN principal | O papel ADMIN (o mesmo do `is_active_owner_admin` do banco) é conferido na rota **e** de novo no núcleo, em toda operação. OPERATOR e instrutor recebem 403; quem não tem sessão, 401 (o retorno manda para o login) |
-| CSRF | `POST` só da mesma origem (`isSameOriginRequest`); cookies `SameSite=Lax`. O retorno é `GET` e só aceita identificadores do `order_nsu` aleatório criado nesta sessão |
-| Limites | 5 s entre chamadas à InfinitePay e 40 por dia, contados no estado cifrado **e** na memória da instância (apagar o cookie não zera). 2 tentativas de link por teste, 3 repetições do T2 e do T2b, 6 consultas guardadas por teste |
-| Repetição indevida | Cada clique leva um identificador único; o mesmo identificador não é processado duas vezes. Cada teste tem um link só |
-| Validação | Corpo da ação com campos exatos (qualquer campo a mais recusa), testes e modos de uma lista fechada, identificadores `[A-Za-z0-9._:-]{1,128}`, anotação de até 280 caracteres sem caracteres de controle |
-| Dinheiro | Nenhum botão paga. T3 e T4 só criam o link com autorização explícita (caixa marcada e `AUTORIZO` digitado, conferido no servidor) |
-| Chave | Lida só no servidor; vai só no cabeçalho `X-Api-Key`. Nunca no corpo, na resposta, nos logs (só códigos `[homologacao-4b] …`) nem no estado. O estado é conferido contra ela antes de ser gravado |
-| Banco e reservas | O núcleo não importa Supabase: nenhuma reserva, vaga, pagamento, evento ou webhook é criado ou alterado |
-| Checkout atual | Nenhum arquivo do checkout, do webhook ou do provedor muda (teste confere). `INFINITEPAY_LINK_OPTIONS` e `COUPONS_CHECKOUT_ENABLED` seguem desligadas |
-| Referer | Respostas com `Referrer-Policy: no-referrer`; links abertos com `noopener noreferrer` |
+| Duplo clique na mesma aba | O botão fica travado e cada clique leva um identificador único, processado uma vez |
+| Duas abas no mesmo navegador | A trava entre abas (Web Locks) permite uma operação por vez; as outras abas se atualizam (BroadcastChannel). A página pede "use uma aba só" |
+| Duas requisições na mesma instância do servidor | O intervalo de 5 s em memória barra a segunda (testado) |
+| Duas instâncias ao mesmo tempo, a partir do mesmo estado | Ambas preparam o **mesmo** pedido (mesmos bytes) e **podem enviar os dois**. Se a InfinitePay não devolver o mesmo link, existirão dois links pagáveis do mesmo teste |
+| Navegador sem Web Locks | Só a trava da aba e o intervalo do servidor |
+
+**Limitação:** os limites (5 s entre chamadas, 40 por sessão) valem **por navegador e por instância**, não globalmente. Uma garantia global exigiria armazenamento compartilhado (banco ou KV), que não foi criado por decisão. Para um único ADMIN, com a trava entre abas, o risco residual é baixo e fica restrito a links de R$ 1,00 que só aparecem na página.
+
+## Controles de dinheiro
+
+- R$ 1,00 fixo e um item só. O pedido tem exatamente `handle`, `order_nsu`, `items`, `redirect_url` e `options`, com `options` = `single_payment` e `valid_until`. Sem `webhook_url`, `customer` ou `discounts`.
+- Validade fixa por teste (T1 e T3 60 min, T4 5 min, T5 3 min), arredondada ao minuto.
+- Nenhum botão paga. T3 e T4 só liberam a preparação com a caixa marcada e `AUTORIZO` digitado, conferido no servidor.
+  - **Finalidade:** registrar a sua decisão explícita e evitar engano. Não é uma credencial: quem chega até aqui já é ADMIN.
+- O retorno nunca é tratado como pagamento; a prova é a consulta.
 
 ## Testes
 
-- `tests/infinitepay-homologation-admin.test.ts`: 12 testes, sem rede e sem banco. Cobrem:
-  - variável desligada;
-  - cada perfil (ADMIN, OPERATOR, instrutor e sem sessão);
-  - outra origem e configuração ausente;
-  - pedido do T1 e validade fixa por teste;
-  - campos extras e valores livres recusados;
-  - autorização dos testes com dinheiro;
-  - ação repetida e limites de intervalo, por dia e por teste;
-  - T2 byte a byte e T2b;
-  - retorno: identificadores cifrados, URL limpa, comprovante descartado e alarme de segunda transação;
-  - T6 com campos permitidos;
-  - falha de rede;
-  - cifra presa ao usuário e ao teste;
-  - fronteiras do código.
-- `tests/instructor-app.test.ts`: a regra "toda rota `/api/admin` tem régua" inclui `authorizeHomologationApi`.
-- A suíte completa e os testes de concorrência em Postgres real do checkout continuam passando.
-- Visual (ambiente isolado `homologation:coupons`, Postgres em memória, contas fictícias):
-  - a página com os oito cartões;
-  - a anotação gravada e relida;
-  - o cookie não aparece no `document.cookie`;
-  - sem rolagem horizontal no celular e console sem erros.
+- `tests/infinitepay-homologation-admin.test.ts`: 19 testes, sem rede e sem banco.
+  - **Regressão de cada achado:**
+    - **A1:** nomes herdados e valores inesperados recusados antes de qualquer efeito, com o protótipo intacto.
+    - **A2:** atributos dos cookies e pior caso dentro do teto.
+    - **A3:** `maxDuration` 30 nas rotas reais.
+    - **M1:** a InfinitePay processa e a resposta não chega; a resposta se perde a caminho do navegador; recusa certa x inconclusiva; validade acabando; descarte; limite de envios.
+    - **M2:** duas instâncias e mesma instância.
+    - **M3:** estado adulterado, de outra sessão, perdido ou vencido, e reinício.
+    - **M4/M5:** retorno sem parâmetros na URL, sem identificadores nos logs, e inconsistente.
+    - **B3:** régua executada de ponta a ponta.
+    - **B4:** respostas sanitizadas.
+  - **Rotas reais:** importadas e executadas com a variável ausente (404).
+- `tests/instructor-app.test.ts` volta a ser o da `main`: as rotas não estão mais em `/api/admin`.
+- **Visual** (ambiente isolado `homologation:coupons`, chave e handle fictícias, sem nenhum envio à InfinitePay):
+  - estado inconsistente e reinício pela tela;
+  - pedido preparado;
+  - resultado desconhecido após 1 min, com reenvio e descarte travados até confirmar;
+  - envio sem confirmação recusado pelo servidor;
+  - descarte;
+  - sem sessão (o middleware redireciona e a página mostra "sessão expirada");
+  - celular sem rolagem horizontal.
 
-## Procedimento (cada passo com autorização própria)
+## Ativação e emergência (cada passo com autorização própria)
 
-1. **Revisar e aprovar** o PR (CI verde, incluindo Postgres real).
-2. **Publicar desligada:** fazer o merge e esperar o deploy. Sem a variável, a página não existe.
-3. **Confirmar a chave no deployment**, sem revelar o valor: com a variável ainda desligada, a página dá "não encontrada". Ao ligar no passo 4, o aviso "Homologação sem configuração no servidor" indica chave ausente. Se aparecer, refazer o deploy.
-4. **Ligar:** na Vercel, só em Production, criar `INFINITEPAY_HOMOLOGATION_ENABLED` = `true` e fazer redeploy.
-5. **Testes sem dinheiro**, feitos por mim pelo navegador: T1, T2, T2b, T5 e T6 (o T6 depende do T3), seguidos do relatório.
-6. **T3 e T4:** cada um com a sua autorização específica. Você paga o Pix; eu leio as consultas.
-7. **Estornos** no app InfinitePay, feitos por você pelas minhas instruções. T7 consulta de novo. Na conciliação, marcar "homologação 4B, estornada".
-8. **Desligar imediatamente:** remover a variável e fazer redeploy. A página volta a não existir.
-9. **Remover o código** num PR posterior: a página, as rotas, o núcleo, a régua, os testes e esta documentação.
+1. Revisão técnica aprovada.
+2. Merge autorizado separadamente (squash).
+3. Deploy com a homologação **desligada**. Esse deploy também leva a chave ao servidor.
+4. Verificar a operação atual:
+   - CI da `main`;
+   - site, agenda e formulário;
+   - logs sem erros;
+   - a página `/admin/homologacao-infinitepay` dá "não encontrada".
+5. Ativação temporária, com autorização específica: criar `INFINITEPAY_HOMOLOGATION_ENABLED=true` **só em Production** e fazer **Redeploy do mesmo deployment** (mesmo commit; a variável só vale para deploys feitos depois dela).
+6. Verificar a configuração sem expor a chave: a página abre **sem** o aviso "Homologação sem configuração no servidor". Isso prova que chave e handle existem, não que a chave é válida.
+7. **T1:** prova de fato a comunicação e a chave. 401/403 = chave ou handle errada.
+8. Demais testes, cada um com a sua autorização: T2, T2b, T5, depois T3 e T6, depois T4 e por fim T7.
+9. Desativar: remover a variável e fazer Redeploy.
+10. Verificar que desligou: a página e as rotas voltam a responder "não encontrada".
+11. Remover o código num PR posterior.
+
+**Emergência (parar antes do fim):**
+1. **Mais rápido: Instant Rollback** na Vercel (Deployments → deployment anterior → Instant Rollback) para o deployment de **antes** da ativação. As variáveis ficam congeladas em cada deployment, então o anterior volta com a homologação desligada, em segundos.
+   - No plano Hobby, o Instant Rollback só volta ao deployment de Production imediatamente anterior. Por isso a ativação deve ser um Redeploy logo depois do deployment desligado.
+2. Alternativa: remover a variável e fazer Redeploy (cerca de 1–2 min).
+3. **Revogar a API Key não é ação automática de emergência.** Só com autorização separada e depois de confirmar que nada mais depende da chave (hoje o checkout não a usa, porque `INFINITEPAY_LINK_OPTIONS` está desligada).
+
+**Desligar a página não invalida links já emitidos.** Cada link de teste continua pagável até a validade (T1 e T3 até 60 min). Um pagamento que chegue depois disso aparece em Suas vendas e é estornado pelo app.
 
 ## Riscos que continuam
 
-- Código novo em Production durante a homologação. Mitigação: desligado por padrão, só ADMIN, sem banco, removido no passo 9.
-- Links de teste são reais. Quem tiver o link pode pagar R$ 1,00 enquanto ele valer. Mitigação: validade curta, pagamento único e o link só aparece na página.
-- O estado vive no navegador do administrador. Limpar os cookies perde o histórico, mas não o dinheiro: a venda fica em Suas vendas.
-- O limite em memória vale por instância do servidor. Com várias instâncias, o teto efetivo pode ser maior, o que é aceitável para um único usuário ADMIN e uso de minutos.
+- Duas instâncias simultâneas podem enviar o mesmo pedido duas vezes. Bytes idênticos; o resultado depende da InfinitePay. Mitigado pela trava entre abas e pela orientação de uma aba só.
+- A URL de retorno com identificadores e comprovante fica no histórico do navegador e talvez nos registros da Vercel.
+- Apagar todos os cookies é indistinguível do começo; o aviso manda conferir Suas vendas.
+- Limites por navegador e por instância, não globais.
+- Código temporário em Production enquanto a homologação durar: desligado por padrão, só ADMIN, sem banco, com remoção prevista.

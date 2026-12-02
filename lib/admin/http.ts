@@ -2,7 +2,6 @@ import { NextResponse } from "next/server";
 
 import { getAdminContext, getStaffContext } from "@/lib/admin/auth";
 import { canManageCoupons, isCouponsAdminEnabled } from "@/lib/admin/coupons";
-import { isHomologationEnabled } from "@/lib/admin/infinitepay-homologation";
 import { canManageTeam } from "@/lib/admin/roles";
 import { adminMutationError, standbyMutationError } from "@/lib/admin/mutation-errors";
 import { isStandbyAdminEnabled } from "@/lib/admin/standby";
@@ -120,21 +119,5 @@ export async function authorizeCouponsApi(options: { manage: boolean }) {
   const authorization = await authorizeAdminApi();
   if (!authorization.context) return authorization;
   if (options.manage && !canManageCoupons(authorization.context.profile.role)) return { context: null, response: denied(403) };
-  return authorization;
-}
-
-/**
- * Homologação real da InfinitePay (fase 4B-2, TEMPORÁRIA). Com
- * `INFINITEPAY_HOMOLOGATION_ENABLED` desligada, 404 antes de qualquer outra
- * coisa. Ligada, as regras das demais rotas administrativas e, além delas, só
- * ADMIN: OPERATOR e instrutor recebem 403.
- */
-export async function authorizeHomologationApi() {
-  if (!isHomologationEnabled()) {
-    return { context: null, response: NextResponse.json({ message: "Recurso não disponível." }, { status: 404 }) };
-  }
-  const authorization = await authorizeAdminApi();
-  if (!authorization.context) return authorization;
-  if (authorization.context.profile.role !== "ADMIN") return { context: null, response: denied(403) };
   return authorization;
 }
