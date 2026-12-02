@@ -1,5 +1,10 @@
 # Changelog
 
+## Pagamentos — roteiro da homologação real dos links protegidos (fase 4B-2)
+
+- **Nada muda no site**: só um script local (`pnpm homologation:infinitepay`) e o roteiro T1–T7 em [docs/infinitepay-homologacao-real.md](docs/infinitepay-homologacao-real.md). O script fala só com a InfinitePay: sem banco, reserva, vaga ou webhook; R$ 1,00 fixo; chave digitada sem eco e nunca gravada.
+- Configuração da API Key pelo dono da conta, critérios objetivos para ligar a proteção e procedimento de ativação e desativação.
+
 ## Pagamentos — link protegido: pagamento único e validade (fase 4B-1)
 
 - **Nada muda ao publicar**: com `INFINITEPAY_LINK_OPTIONS` ausente, o pedido à InfinitePay é idêntico ao de antes (corpo e cabeçalhos) e nenhuma função nova é chamada.
