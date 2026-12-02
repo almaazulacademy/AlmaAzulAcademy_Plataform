@@ -2,6 +2,8 @@
 
 [Link protegido (4B-1)](infinitepay-link-protegido.md) · [Arquitetura e decisões](infinitepay-links-unicos.md)
 
+> **Execução pelo navegador (preferida):** o dono da conta não usa Terminal. Os mesmos T1–T7 são feitos pela página temporária do painel, que usa a chave só no servidor: [infinitepay-homologacao-admin.md](infinitepay-homologacao-admin.md). Este roteiro e o script ficam como referência dos critérios.
+
 **Estado (02/12/2026):**
 - Procedimento pronto, **nada executado**.
 - A chave não foi criada, `INFINITEPAY_LINK_OPTIONS` está ausente e nenhum pagamento de teste foi feito.

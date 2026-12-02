@@ -236,12 +236,15 @@ test("toda rota /api/admin exige papel administrativo; só o check-in aceita ins
       // As rotas de Stand-by e da lista de espera passam por `authorizeStandbyApi`
       // e `authorizeWaitlistAdminApi`, que só acrescentam a checagem de ativação
       // e delegam a `authorizeAdminApi` — conferido abaixo.
-      assert.ok(/authorize(Admin|Standby|WaitlistAdmin)Api\(\)|authorizeCouponsApi\(\{ manage: (true|false) \}\)/.test(text), route);
+      assert.ok(/authorize(Admin|Standby|WaitlistAdmin|Homologation)Api\(\)|authorizeCouponsApi\(\{ manage: (true|false) \}\)/.test(text), route);
       if (/authorizeStandbyApi\(\)/.test(text)) {
         assert.equal([...text.matchAll(/await authorizeStandbyApi\(\)/g)].length, exported, route);
       }
       if (/authorizeWaitlistAdminApi\(\)/.test(text)) {
         assert.equal([...text.matchAll(/await authorizeWaitlistAdminApi\(\)/g)].length, exported, route);
+      }
+      if (/authorizeHomologationApi\(\)/.test(text)) {
+        assert.equal([...text.matchAll(/await authorizeHomologationApi\(\)/g)].length, exported, route);
       }
       if (/authorizeCouponsApi\(/.test(text)) {
         assert.equal([...text.matchAll(/await authorizeCouponsApi\(\{ manage: (true|false) \}\)/g)].length, exported, route);
