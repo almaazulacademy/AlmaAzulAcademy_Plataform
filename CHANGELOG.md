@@ -4,7 +4,7 @@
 
 - **Nada muda ao publicar**: com `INFINITEPAY_LINK_OPTIONS` ausente, o pedido à InfinitePay é idêntico ao de antes (corpo e cabeçalhos) e nenhuma função nova é chamada.
 - **Ligada**: todo link novo sai com `single_payment` e `valid_until` = criação da reserva + 120 min, horário gravado pelo banco na tentativa antes da chamada. Falha da proteção (sem chave, chave recusada 401/403, opção recusada, banco indisponível, menos de 10 min de prazo) nunca vira link sem proteção: erro controlado, sem cobrança.
-- **Migration `202612040001_reservation_checkout_link_protection.sql`, não aplicada**: duas colunas nulas em `reservation_checkout_attempts`, uma restrição e uma função. Detalhes em [docs/infinitepay-link-protegido.md](docs/infinitepay-link-protegido.md).
+- **Migration `202612040001_reservation_checkout_link_protection.sql`, aplicada em produção em 02/12/2026 (postcheck OK)**: duas colunas nulas em `reservation_checkout_attempts`, uma restrição e uma função. Detalhes em [docs/infinitepay-link-protegido.md](docs/infinitepay-link-protegido.md).
 
 ## Pagamentos — reconciliação com identificadores, fila justa e alertas
 

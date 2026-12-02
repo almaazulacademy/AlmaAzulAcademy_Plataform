@@ -2,7 +2,7 @@
 
 [Idempotência do link](reservation-checkout-idempotency.md) · [Reconciliação](payment-reconciliation.md)
 
-**Estado (02/12/2026): PR draft. Migration `202612040001_reservation_checkout_link_protection.sql` não aplicada. `INFINITEPAY_LINK_OPTIONS` e `INFINITEPAY_API_KEY` ausentes.** A arquitetura aprovada (decisões D1–D5) está em [infinitepay-links-unicos.md](infinitepay-links-unicos.md) (PR #80, na main desde 02/12/2026).
+**Estado: migration `202612040001_reservation_checkout_link_protection.sql` aplicada em produção em 02/12/2026 às 13:02 (BRT), com `LINK_PROTECTION_POSTCHECK_OK`, `CHECKOUT_POSTCHECK_OK`, `PAYMENT_REFERENCES_POSTCHECK_OK` e `LINK_PROTECTION_OFF_OK`; nenhuma reserva, tentativa, evento, auditoria ou referência mudou. `INFINITEPAY_LINK_OPTIONS` e `INFINITEPAY_API_KEY` ausentes.** A arquitetura aprovada (decisões D1–D5) está em [infinitepay-links-unicos.md](infinitepay-links-unicos.md) (PR #80, na main desde 02/12/2026).
 
 ## O que muda
 
@@ -53,6 +53,8 @@ Falha certa segue a regra da 4A: sem tentativa incerta antes, a reserva é cance
 3. `reservation_checkout_link_protection_postcheck.sql` → `LINK_PROTECTION_POSTCHECK_OK`; assinaturas e impressões iguais às do preflight (vendas no intervalo mudam as impressões); `CHECKOUT_POSTCHECK_OK` continua OK.
 4. Merge do PR. Sem a variável, nada muda.
 5. Ativação só depois da chave e dos testes reais (aprovação separada).
+
+Em produção (02/12/2026): preflight OK às 13:02:19, migration às 13:02:49 (SHA-256 `74d7166c…`, do commit `ffd582a`), postcheck OK; as 4 tentativas existentes ficaram sem proteção, como esperado.
 
 A migration sozinha é inerte. **Rollback** (`supabase/rollback/202612040001_…`): primeiro desligar a variável e fazer redeploy; depois remover a função. Colunas e restrição ficam como auditoria.
 
