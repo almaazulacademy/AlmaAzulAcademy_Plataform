@@ -375,7 +375,7 @@ test("só o servidor executa; a trilha não guarda link nem dado pessoal; motor 
     assert.deepEqual([row.a, row.b, row.s], [false, false, true], name);
   }
   const columns = await h.fx.rows(`select column_name from information_schema.columns where table_name = 'reservation_checkout_attempts' order by 1`);
-  assert.deepEqual(columns.map((item) => item.column_name), ["created_at", "error_code", "finished_at", "id", "lease_until", "reservation_id", "status", "total_cents"]);
+  assert.deepEqual(columns.map((item) => item.column_name), ["created_at", "error_code", "finished_at", "id", "lease_until", "link_single_payment", "link_valid_until", "reservation_id", "status", "total_cents"]);
   const sql = source("supabase/migrations/202612020001_reservation_checkout_idempotency.sql");
   for (const name of ["create_pre_reservation", "confirm_reservation_payment", "reconcile_reservation_payment", "expire_pre_reservations", "attach_payment_checkout", "cancel_pre_reservation"]) {
     assert.doesNotMatch(sql, new RegExp(`function public\\.${name}\\s*\\(`), name);
