@@ -2,6 +2,8 @@
 
 [Reconciliação](payment-reconciliation.md)
 
+> **Substituída** pela arquitetura de 02/12/2026: [infinitepay-links-unicos.md](infinitepay-links-unicos.md).
+
 Pela [documentação oficial](https://www.infinitepay.io/checkout-documentacao) (01/12/2026), um link sem opções **nunca expira e aceita mais de um pagamento**. `options.single_payment` e `options.valid_until` resolvem, e exigem API Key no header `X-Api-Key`. Não há sandbox, cancelamento de link nem estorno por API.
 
 | Item | Proposta |
