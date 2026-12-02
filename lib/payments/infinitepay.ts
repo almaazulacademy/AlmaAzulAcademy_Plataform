@@ -1,5 +1,6 @@
 import {
   PaymentProviderError,
+  type CheckoutLinkOptions,
   type CheckoutResult,
   type CreateCheckoutRequest,
   type PaymentProvider,
@@ -25,6 +26,43 @@ function requiredHandle() {
   const handle = process.env.INFINITEPAY_HANDLE?.trim().replace(/^\$/, "");
   if (!handle) throw new PaymentProviderError("InfinitePay não configurada.", "MISSING_CONFIGURATION");
   return handle;
+}
+
+/**
+ * API Key da InfinitePay. Só servidor, só para as `options` do link. Nunca vai
+ * para mensagem de erro, log, evento ou resposta: quem chama só vê o código.
+ */
+function requiredApiKey() {
+  const key = process.env.INFINITEPAY_API_KEY?.trim() ?? "";
+  // Só caracteres visíveis de um cabeçalho HTTP; nada de quebra de linha.
+  if (!/^[\x21-\x7e]{8,256}$/.test(key)) {
+    throw new PaymentProviderError("Proteção do link sem chave configurada.", "MISSING_API_KEY");
+  }
+  return key;
+}
+
+const VALID_UNTIL = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}[+-]\d{2}:\d{2}$/;
+
+function linkOptionsBody(options: CheckoutLinkOptions) {
+  if (options.singlePayment !== true || !VALID_UNTIL.test(options.validUntil) || !Number.isFinite(Date.parse(options.validUntil))) {
+    throw new PaymentProviderError("Proteção do link inválida.", "INVALID_LINK_OPTIONS");
+  }
+  return { single_payment: true, valid_until: options.validUntil };
+}
+
+/**
+ * Recusa de um pedido com `options`: a InfinitePay não criou link nenhum.
+ * 401/403 é a chave (inválida, revogada ou de outra conta); 400/404/422, as
+ * opções. Qualquer outra resposta continua incerta, como sempre foi.
+ */
+function protectedLinkRefusal(status: number) {
+  if (status === 401 || status === 403) {
+    return new PaymentProviderError("A InfinitePay recusou a credencial.", "PROVIDER_AUTH_REJECTED");
+  }
+  if (status === 400 || status === 404 || status === 422) {
+    return new PaymentProviderError("A InfinitePay recusou a proteção do link.", "LINK_OPTIONS_REJECTED");
+  }
+  return null;
 }
 
 /**
@@ -87,27 +125,37 @@ export class InfinitePayProvider implements PaymentProvider {
   readonly name = "INFINITEPAY";
 
   async createCheckout(request: CreateCheckoutRequest): Promise<CheckoutResult> {
+    // Tudo conferido antes da rede: sem chave ou com opção malformada, nada sai.
+    const options = request.linkOptions ? linkOptionsBody(request.linkOptions) : null;
+    const apiKey = options ? requiredApiKey() : null;
+    const body: Record<string, unknown> = {
+      handle: requiredHandle(),
+      order_nsu: request.orderId,
+      items: [{
+        quantity: request.quantity,
+        price: request.unitPriceCents,
+        description: request.description,
+      }],
+      redirect_url: request.returnUrl,
+      webhook_url: request.webhookUrl,
+      customer: {
+        name: request.customer.name,
+        email: request.customer.email,
+        phone_number: request.customer.phone,
+      },
+    };
+    // Sem proteção, corpo e cabeçalhos são exatamente os de antes da fase 4B.
+    if (options) body.options = options;
     const response = await fetch(`${CHECKOUT_API}/links`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        handle: requiredHandle(),
-        order_nsu: request.orderId,
-        items: [{
-          quantity: request.quantity,
-          price: request.unitPriceCents,
-          description: request.description,
-        }],
-        redirect_url: request.returnUrl,
-        webhook_url: request.webhookUrl,
-        customer: {
-          name: request.customer.name,
-          email: request.customer.email,
-          phone_number: request.customer.phone,
-        },
-      }),
+      headers: apiKey ? { "Content-Type": "application/json", "X-Api-Key": apiKey } : { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
       signal: AbortSignal.timeout(providerTimeoutMs()),
     });
+    if (options) {
+      const refusal = protectedLinkRefusal(response.status);
+      if (refusal) throw refusal;
+    }
     const payload = await parseResponse(response);
     const checkoutUrl = validHttpsUrl(payload.url ?? payload.checkout_url ?? payload.link);
     if (!checkoutUrl) throw new PaymentProviderError("Link de pagamento inválido.", "INVALID_CHECKOUT_URL");

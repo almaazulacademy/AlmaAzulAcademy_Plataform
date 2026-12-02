@@ -4,6 +4,16 @@ export type CheckoutCustomer = {
   phone: string;
 };
 
+/**
+ * Proteção do link (fase 4B): um pagamento só e validade absoluta. Só existe com
+ * `INFINITEPAY_LINK_OPTIONS=true`; sem ela o pedido à InfinitePay é o de sempre.
+ * `validUntil` vem do banco (ISO 8601 com fuso), nunca do relógio do servidor.
+ */
+export type CheckoutLinkOptions = {
+  singlePayment: true;
+  validUntil: string;
+};
+
 export type CreateCheckoutRequest = {
   orderId: string;
   description: string;
@@ -12,6 +22,7 @@ export type CreateCheckoutRequest = {
   customer: CheckoutCustomer;
   returnUrl: string;
   webhookUrl: string;
+  linkOptions?: CheckoutLinkOptions;
 };
 
 export type CheckoutResult = {

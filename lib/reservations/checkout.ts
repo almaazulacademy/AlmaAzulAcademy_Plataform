@@ -15,6 +15,14 @@
  *
  * Contrato com a InfinitePay, webhook, confirmação e reconciliação: iguais.
  * Módulo sem Next e sem Supabase, executado de verdade pelos testes.
+ *
+ * ## Link protegido (fase 4B, `linkProtection`)
+ *
+ * Antes de chamar a InfinitePay, `protect_reservation_checkout` grava na
+ * tentativa o pagamento único e a validade (criação da reserva + 120 min) e
+ * devolve o horário a enviar. Qualquer falha da proteção é certa e nunca vira um
+ * link sem proteção: sem o banco, sem a chave, chave recusada (401/403) ou
+ * opção recusada, o cliente recebe um erro controlado e não paga nada.
  */
 
 import { startCheckoutLegacy } from "./checkout-legacy.ts";
@@ -34,12 +42,17 @@ type RpcResult = { data: unknown; error: { message: string; code?: string } | nu
 
 export type CheckoutOrder = { reservationId: string; quantity: number; totalCents: number; experienceTitle: string };
 
+/** Igual a `CheckoutLinkOptions` do provedor; repetido para o módulo não depender dele. */
+export type CheckoutLinkOptions = { singlePayment: true; validUntil: string };
+
 export type CheckoutPorts = {
   rpc(name: string, args: Record<string, unknown>): PromiseLike<RpcResult>;
   /** Só o fluxo anterior lê a tabela. */
   storedCheckoutUrl(reservationId: string): Promise<string | null>;
-  createCheckout(order: CheckoutOrder): Promise<{ checkoutUrl: string; providerReference: string | null }>;
+  createCheckout(order: CheckoutOrder, linkOptions?: CheckoutLinkOptions): Promise<{ checkoutUrl: string; providerReference: string | null }>;
   providerName(): string;
+  /** `INFINITEPAY_LINK_OPTIONS=true`. Ausente ou falso: fluxo idêntico ao anterior. */
+  linkProtection?: boolean;
   wait?(ms: number): Promise<void>;
 };
 
@@ -62,6 +75,17 @@ const REFUSALS: Record<string, { status: number; message: string; retry?: Checko
   MISMATCH: { status: 409, retry: "NEW_KEY", message: "Os dados mudaram depois que uma reserva já tinha sido iniciada. A anterior vence sozinha se não for paga. Se você já pagou, não envie de novo. Para reservar com os dados atuais, envie outra vez." },
   IN_PROGRESS: { status: 409, retry: "SAME_KEY", message: "O link de pagamento desta reserva está sendo gerado. Aguarde alguns segundos e envie de novo: nada será duplicado." },
 };
+
+/** Falhas da proteção do link. Todas certas: nenhum link foi criado. */
+const PROTECTION_FAILURES = new Set([
+  "MISSING_API_KEY", "PROVIDER_AUTH_REJECTED", "LINK_OPTIONS_REJECTED", "LINK_PROTECTION_UNAVAILABLE", "INVALID_LINK_OPTIONS", "LINK_WINDOW_TOO_SHORT",
+]);
+
+const PROTECTION_FAILED_MESSAGE = "Não foi possível iniciar o pagamento agora. Nenhuma cobrança foi feita e nenhuma vaga ficou bloqueada. Tente novamente em alguns minutos.";
+
+function protectionFailure(code: string) {
+  return Object.assign(new Error("proteção do link"), { causeCode: code });
+}
 
 type Begun = Record<string, unknown> & { state: string };
 
@@ -97,8 +121,8 @@ function isBeforeMigration(error: { message: string; code?: string }) {
 
 /** Falha de que se tem certeza: nada chegou a ser pedido à InfinitePay. */
 function isDefinite(error: unknown) {
-  return (error as { causeCode?: unknown } | null)?.causeCode === "MISSING_CONFIGURATION"
-    || (error as { causeCode?: unknown } | null)?.causeCode === "INCONSISTENT_AMOUNT";
+  const code = (error as { causeCode?: unknown } | null)?.causeCode;
+  return code === "MISSING_CONFIGURATION" || code === "INCONSISTENT_AMOUNT" || PROTECTION_FAILURES.has(code as string);
 }
 
 function failureCode(error: unknown) {
@@ -133,8 +157,13 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
   for (let waits = 0; ; waits += 1) {
     const result = await ports.rpc("begin_reservation_checkout", beginArgs);
     if (result.error) {
-      // Só antes da migration. Nada foi criado ainda: o fluxo anterior assume.
-      if (isBeforeMigration(result.error)) return startCheckoutLegacy(input, ports);
+      // Só antes da migration. Nada foi criado ainda: o fluxo anterior assume,
+      // a não ser com a proteção ligada — o fluxo anterior não sabe proteger.
+      if (isBeforeMigration(result.error)) {
+        if (!ports.linkProtection) return startCheckoutLegacy(input, ports);
+        console.error("[payments] checkout_link_protection_failed", "LINK_PROTECTION_UNAVAILABLE");
+        return { kind: "REFUSED", status: 503, code: "CHECKOUT_PROTECTION_FAILED", retry: "SAME_KEY", message: PROTECTION_FAILED_MESSAGE };
+      }
       return { kind: "CREATION_ERROR", message: result.error.message };
     }
     begun = parseBegun(result.data);
@@ -157,16 +186,32 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
     if (!Number.isInteger(order.quantity) || order.quantity < 1 || order.totalCents <= 0 || order.totalCents % order.quantity !== 0) {
       throw Object.assign(new Error("valor inconsistente"), { causeCode: "INCONSISTENT_AMOUNT" });
     }
-    checkout = await ports.createCheckout(order);
+    let linkOptions: CheckoutLinkOptions | undefined;
+    if (ports.linkProtection) {
+      const protection = await attempt(() => ports.rpc("protect_reservation_checkout", { p_reservation_id: order.reservationId, p_token: token }));
+      const answer = protection.error ? null : parseBegun(protection.data);
+      if (!answer) throw protectionFailure("LINK_PROTECTION_UNAVAILABLE");
+      if (answer.state === "WINDOW_TOO_SHORT") throw protectionFailure("LINK_WINDOW_TOO_SHORT");
+      // A reserva mudou ou a concessão passou: a tentativa já foi descartada no banco.
+      if (answer.state !== "OK") return refusal(answer.state === "READY" ? "IN_PROGRESS" : answer.state);
+      if (answer.singlePayment !== true || typeof answer.validUntil !== "string") throw protectionFailure("LINK_PROTECTION_UNAVAILABLE");
+      linkOptions = { singlePayment: true, validUntil: answer.validUntil };
+    }
+    checkout = linkOptions ? await ports.createCheckout(order, linkOptions) : await ports.createCheckout(order);
   } catch (error) {
     const definite = isDefinite(error);
     const code = failureCode(error);
     console.error("Falha ao gerar checkout:", code);
+    const protectionFailed = PROTECTION_FAILURES.has(code);
+    // Alerta técnico: só o código, nunca chave, corpo ou dado do cliente.
+    if (protectionFailed) console.error("[payments] checkout_link_protection_failed", code);
     // Sem conseguir registrar, a concessão vence sozinha e a chave segue utilizável.
     const failed = await attempt(() => ports.rpc("fail_reservation_checkout", {
       p_reservation_id: order.reservationId, p_token: token, p_definite: definite, p_code: code,
     }));
+    if (code === "LINK_WINDOW_TOO_SHORT") return refusal("CLOSED");
     if (failed.data === "CANCELLED") {
+      if (protectionFailed) return { kind: "REFUSED", status: 502, code: "CHECKOUT_PROTECTION_FAILED", retry: "NEW_KEY", message: PROTECTION_FAILED_MESSAGE };
       return { kind: "REFUSED", status: 502, code: "CHECKOUT_FAILED", retry: "NEW_KEY", message: "Não foi possível iniciar o pagamento. Nenhuma vaga ficou bloqueada." };
     }
     return uncertain();

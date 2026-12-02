@@ -1,5 +1,11 @@
 # Changelog
 
+## Pagamentos — link protegido: pagamento único e validade (fase 4B-1)
+
+- **Nada muda ao publicar**: com `INFINITEPAY_LINK_OPTIONS` ausente, o pedido à InfinitePay é idêntico ao de antes (corpo e cabeçalhos) e nenhuma função nova é chamada.
+- **Ligada**: todo link novo sai com `single_payment` e `valid_until` = criação da reserva + 120 min, horário gravado pelo banco na tentativa antes da chamada. Falha da proteção (sem chave, chave recusada 401/403, opção recusada, banco indisponível, menos de 10 min de prazo) nunca vira link sem proteção: erro controlado, sem cobrança.
+- **Migration `202612040001_reservation_checkout_link_protection.sql`, não aplicada**: duas colunas nulas em `reservation_checkout_attempts`, uma restrição e uma função. Detalhes em [docs/infinitepay-link-protegido.md](docs/infinitepay-link-protegido.md).
+
 ## Pagamentos — reconciliação com identificadores, fila justa e alertas
 
 - **A fila nunca reconhecia pagamento**: a InfinitePay exige transação e slug, e eles não eram guardados. Agora webhook e retorno guardam o par antes de decidir, e só se consulta com ele. Resposta sem certeza não libera vaga; consulta não renova consulta; antigas não ocupam o lote.

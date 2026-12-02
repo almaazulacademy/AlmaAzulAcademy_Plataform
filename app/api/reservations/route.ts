@@ -3,6 +3,7 @@ import { NextResponse, after } from "next/server";
 import { eventBookingRejection, loadSessionBookingRules, type RulesQueryClient } from "@/lib/events/booking";
 import { isEventBookingOpen } from "@/lib/events/flags";
 import { getPaymentProvider } from "@/lib/payments";
+import { linkProtectionEnabled } from "@/lib/payments/link-protection";
 import { startReservationCheckout } from "@/lib/reservations/checkout";
 import { getBookingSession } from "@/lib/reservations/data";
 import { drainReconciliationOpportunistically } from "@/lib/reservations/payment-reconciliation";
@@ -106,7 +107,9 @@ export async function POST(request: Request) {
         return existing.data?.checkout_url ?? null;
       },
       providerName: () => getPaymentProvider().name,
-      createCheckout: (created) => {
+      // Desligada: nada novo é chamado e o pedido à InfinitePay é o de antes.
+      linkProtection: linkProtectionEnabled(),
+      createCheckout: (created, linkOptions) => {
         const provider = getPaymentProvider();
         return provider.createCheckout({
           orderId: created.reservationId,
@@ -116,6 +119,7 @@ export async function POST(request: Request) {
           customer: { name: input.fullName, email: input.email, phone: input.phone },
           returnUrl: `${origin}/pagamento/retorno`,
           webhookUrl: `${origin}/api/payments/infinitepay/webhook`,
+          ...(linkOptions ? { linkOptions } : {}),
         });
       },
     });
