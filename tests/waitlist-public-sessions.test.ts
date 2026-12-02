@@ -258,9 +258,10 @@ test("API de reserva: recusa por falta de vaga ganha código e vagas atuais; o r
   const helper = route.match(/async function remainingSpotsNow[\s\S]*?\n}\n/)?.[0] ?? "";
   assert.match(helper, /getBookingSession\(client, sessionId\)/);
   assert.doesNotMatch(helper, /rpc\(|createCheckout|insert|update/);
-  assert.ok(route.indexOf("remainingSpotsNow(admin") < route.indexOf("provider.createCheckout"));
-  assert.match(route, /admin\.rpc\("create_pre_reservation"/);
-  assert.match(route, /admin\.rpc\("cancel_pre_reservation"/);
+  // A leitura só acontece quando a pré-reserva foi recusada: nenhum checkout existe nesse caso.
+  assert.match(route, /outcome\.kind === "CREATION_ERROR"\) \{[\s\S]*?remainingSpotsNow\(admin/);
+  assert.match(code("lib/reservations/checkout-legacy.ts"), /ports\.rpc\("create_pre_reservation"/);
+  assert.doesNotMatch(route, /cancel_pre_reservation/, "a rota não cancela reserva às cegas");
 });
 
 test("nada de inscrição, e-mail ou agendamento nesta fase; a variável é só do servidor", () => {

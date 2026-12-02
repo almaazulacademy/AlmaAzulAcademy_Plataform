@@ -6,6 +6,11 @@
 - **Alertas** para segundo pagamento, pagamento em reserva cancelada e casos sem resposta. Conferir não altera reserva nem pagamento.
 - **Migration `202612030001_payment_references.sql`, não aplicada**; histórico intocado. Detalhes em [docs/payment-reconciliation.md](docs/payment-reconciliation.md).
 
+## Reservas — idempotência do link de pagamento (fase 4A)
+
+- **Uma chave, uma reserva, um link**: o banco concede a um envio por vez o direito de pedir o link à InfinitePay, com prazo e trilha. Falha de um envio não cancela a reserva de outro; dados diferentes na mesma chave são recusados; reserva encerrada não devolve link antigo; falha incerta mantém a vaga por até 15 minutos e reenviar retoma o mesmo pedido.
+- **Migration `202612020001_reservation_checkout_idempotency.sql`, não aplicada**. Sem ela, o código segue no fluxo anterior. Contrato com a InfinitePay, webhook, confirmação e reconciliação iguais. Detalhes em [docs/reservation-checkout-idempotency.md](docs/reservation-checkout-idempotency.md).
+
 ## Cupons de desconto — fase 3 (painel)
 
 - **Marketing → Cupons de desconto** no painel: lista com filtros e alerta de limite excedido, criação, edição com campos bloqueados depois do 1º uso, ativação/desativação, detalhe com utilizações, receita confirmada e liberação manual com justificativa.

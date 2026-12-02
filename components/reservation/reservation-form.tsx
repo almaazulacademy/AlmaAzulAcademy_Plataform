@@ -40,7 +40,7 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
   const [created, setCreated] = useState<CreatedReservation | null>(null);
-  const [idempotencyKey] = useState(() => crypto.randomUUID());
+  const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -67,6 +67,8 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
       if (!response.ok || !isRecord(payload)) {
         const apiErrors = isRecord(payload) && isRecord(payload.errors) ? payload.errors as Record<string, string> : {};
         setErrors(apiErrors);
+        // Só o servidor encerra uma chave. Em erro de rede ela continua: reenviar retoma o mesmo pedido.
+        if (isRecord(payload) && payload.retry === "NEW_KEY") setIdempotencyKey(crypto.randomUUID());
         const conflict = response.status === 409 ? resolveReservationConflict(payload, waitlistEnabled) : { kind: "MESSAGE" as const };
         if (conflict.kind === "SOLD_OUT") {
           setSoldOut(true);
