@@ -2,7 +2,7 @@
 
 [Reconciliação](payment-reconciliation.md) · [Idempotência do link](reservation-checkout-idempotency.md) · [Cupons](discount-coupons.md)
 
-**Estado (02/12/2026): só desenho. Nada implementado, nenhuma chave criada, nenhuma variável, migration ou configuração da InfinitePay alterada.** Substitui a [proposta de 01/12](infinitepay-api-key-proposta.md).
+**Estado (02/12/2026): arquitetura aprovada pelo Rudah, com a D2 alterada (seção 9). A implementação começa no PR 4B-1, desligada. Nenhuma chave criada, nenhuma variável, migration ou configuração da InfinitePay alterada.** Substitui a [proposta de 01/12](infinitepay-api-key-proposta.md).
 
 ## 1. O que a documentação oficial diz hoje
 
@@ -48,22 +48,24 @@ X-Api-Key: <servidor, variável INFINITEPAY_API_KEY>
 | Requisito | Decisão |
 | --- | --- |
 | Um pagamento por link | `single_payment: true` |
-| Validade = pré-reserva | `valid_until` = **`reservations.created_at + 120 min`**, calculado no banco e devolvido por `begin_reservation_checkout`. Não usa `expires_at`, que muda (a falha incerta encurta, a conclusão estende) |
+| Validade = pré-reserva | `valid_until` = **`reservations.created_at + 120 min`**: horário absoluto calculado e gravado pelo banco na tentativa antes da chamada, e lido de lá. Não usa `expires_at`, que muda (a falha incerta encurta, a conclusão estende) |
 | Corpo idêntico na repetição | tudo no corpo é derivado da reserva gravada (id, total, quantidade, título, cliente, `created_at`). Um reenvio da mesma chave manda byte a byte o mesmo corpo, o caso em que a InfinitePay "pode" devolver o mesmo link |
 | Valor exato | item único `quantidade × unitário`, com `quantidade × unitário = total_cents` (invariante do banco, já conferido antes da chamada: `INCONSISTENT_AMOUNT`). `handle` continua no corpo: a InfinitePay recusa com 403 se a chave for de outra conta |
 | Identificador | `order_nsu` = id da reserva, como hoje. A confirmação não muda: par do webhook/retorno + `payment_check` |
-| Margem mínima | se faltarem menos de 10 min para `valid_until`, não cria link (recusa como `CLOSED`, a chave acaba) |
+| Margem mínima | se faltarem menos de 10 min para `valid_until`, não cria link (falha certa `LINK_WINDOW_TOO_SHORT`, recusa como `CLOSED`, a chave acaba) |
 | Opções proibidas | **não usar `discounts`**: cobraria menos que `total_cents` e a confirmação recusaria por valor. Desconto de cupom vai no total da reserva, nunca no gateway. `assured_installments` e `payment_methods_enabled` ficam de fora |
-| Registro | colunas novas em `reservation_checkout_attempts`: `link_valid_until` e `link_single_payment` (migration aditiva). O painel e os alertas sabem se um link é protegido. Links antigos ficam com nulo = sem proteção |
-| Ligar e desligar | `INFINITEPAY_LINK_OPTIONS=true` à parte da chave. Desligada (ou sem chave), o corpo é **idêntico ao de hoje** |
+| Registro | colunas novas em `reservation_checkout_attempts`: `link_valid_until` e `link_single_payment` (migration aditiva), gravadas antes da chamada. Tentativa concluída com elas = link protegido; nulo = link sem proteção (todos os anteriores) |
+| Ligar e desligar | `INFINITEPAY_LINK_OPTIONS=true` à parte da chave. Desligada, o corpo e o cabeçalho são **idênticos aos de hoje** e nada novo é chamado no banco. Ligada sem chave: falha certa, sem link |
 
 ### Falhas
 
 | Situação | Tratamento |
 | --- | --- |
 | Timeout ou resposta ilegível | como hoje: incerta, reserva fica até 15 min, o reenvio repete o mesmo corpo. Com `single_payment` e `valid_until`, um link "fantasma" aceita no máximo um pagamento e morre no prazo |
-| 401/403 (chave inválida, revogada ou de outra conta) | falha **definitiva**: nada foi criado. Ver decisão D2 |
-| 4xx por `options` recusada | definitiva, com código próprio (`LINK_OPTIONS_REJECTED`) e alerta |
+| 401/403 (chave inválida, revogada ou de outra conta) | falha **certa** `PROVIDER_AUTH_REJECTED`: nada foi criado e **nunca se cria link sem proteção no lugar** (D2). O cliente vê erro controlado, sem cobrança; a tentativa fica `FAILED_DEFINITE` com o código; alerta técnico só com o código |
+| 400, 404 ou 422 com `options` | certa, `LINK_OPTIONS_REJECTED`, mesmo tratamento |
+| Proteção indisponível no banco (função ausente, erro) | certa, `LINK_PROTECTION_UNAVAILABLE`, sem chamar a InfinitePay |
+| Outras respostas (5xx, 408, 429, corpo ilegível) | incertas, como hoje |
 | Banco não grava o link depois de criado | como hoje (`complete_…` repetido com o mesmo token; senão incerta) |
 
 ### Pagamento duplicado e tardio
@@ -124,7 +126,7 @@ Regras já no banco (fase 2): percentual de 1 a 99; desconto por participante, a
 | Desconto | totais com cupom, mínimo de 100, prévia diferente do checkout, mesma chave com outro cupom, limite disputado em paralelo |
 | Chave | nunca aparece em log, evento, resposta, `payment_events` ou HTML |
 
-**Reais (exigem chave; só com autorização):** valor de R$ 1,00 por pagamento, estornado depois pelo App. Não usam reserva: um script local que o próprio dono roda no Terminal dele, lendo a chave por entrada oculta (`read -s`), sem `webhook_url` (para não tocar o webhook de produção) e com `redirect_url` para a página inicial do site.
+**Reais (exigem chave; planejados pela D3, executados só com nova aprovação de procedimento, valor e estorno):** valor de R$ 1,00 por pagamento, estornado depois pelo App. Não usam reserva: um script local que o próprio dono roda no Terminal dele, lendo a chave por entrada oculta (`read -s`), sem `webhook_url` (para não tocar o webhook de produção) e com `redirect_url` para a página inicial do site.
 
 | Teste | Custo |
 | --- | --- |
@@ -151,7 +153,15 @@ Total: até **R$ 2,00** mais as taxas, devolvidos pelo estorno.
 | Cupom abaixo do mínimo | recusa antes do link |
 | Vazamento da chave | Sensitive, só Production, sem `NEXT_PUBLIC_`, rotação e exclusão documentadas |
 
-## 8. PRs
+## 8. Desligar e voltar ao fluxo anterior
+
+1. Na Vercel, remover `INFINITEPAY_LINK_OPTIONS` (ou deixar diferente de `true`) em Production e fazer redeploy do deployment atual. Em ~2 min a criação volta ao corpo de hoje.
+2. Nada no banco precisa mudar: as colunas novas ficam nulas para os links seguintes e as funções novas deixam de ser chamadas.
+3. Reservas e links criados com proteção continuam valendo até o prazo. Webhook, retorno e fila não dependem da variável.
+4. A chave pode continuar cadastrada; se o problema for a chave, ver a revogação na seção 4.
+5. Nunca: apagar tentativas, mudar reservas à mão ou remover a migration com links protegidos em circulação.
+
+## 9. PRs
 
 1. **4B-1: link com opções, desligado.** Provider com chave e `options`, `valid_until` vindo do banco, margem mínima, códigos de falha, migration aditiva das duas colunas (preflight, postcheck, rollback), testes isolados. Merge e migration não mudam nada sem a variável.
 2. **4B-2: roteiro do teste real e painel.** Script local de teste (sem webhook), runbook, coluna "link protegido" no detalhe da reserva e alerta de falha de opções.
@@ -159,10 +169,26 @@ Total: até **R$ 2,00** mais as taxas, devolvidos pelo estorno.
 4. **5A: cupom no `POST /api/reservations`**, sem interface: nova assinatura de `begin_reservation_checkout` com código e total esperado, prévia por API, `COUPONS_CHECKOUT_ENABLED` desligada.
 5. **5B: campo de cupom no formulário**, homologação isolada, `min_charge_cents = 100` e ativação, cada passo com autorização.
 
-## 9. Decisões pendentes
+## 10. Decisões (aprovadas em 02/12/2026)
 
-- **D1:** aprovar `valid_until = created_at + 120 min` (e não o prazo estendido do Stand-by ou da conferência de pagamento).
-- **D2:** com a opção ligada, se a InfinitePay recusar a chave (401/403): **(a)** recusar a reserva com mensagem de "tente em instantes" e alertar, ou **(b)** criar o link sem opções, como hoje, e alertar. Recomendação: **(b)**. Nunca fica pior que hoje e não derruba vendas; o alerta obriga a corrigir.
-- **D3:** autorizar os testes reais T1–T7 (até R$ 2,00, estornados), feitos por você no seu Terminal.
-- **D4:** criar e cadastrar a chave seguindo a seção 4, quando quiser (não precisa ser antes do 4B-1).
-- **D5:** quando os cupons chegarem, gravar `min_charge_cents = 100`.
+- **D1 — validade:** 120 min contados da criação da reserva, em horário absoluto calculado e gravado pelo servidor.
+- **D2 — chave recusada (401/403) com a opção ligada:** não criar link sem proteção. Erro controlado ao cliente, sem cobrança; reserva e trilha preservadas pelas regras de idempotência (falha certa: a vaga volta, nada é apagado; se uma tentativa anterior ficou incerta, a reserva fica até 15 min como hoje); alerta técnico só com o código. Desligada, fluxo de hoje sem nenhuma mudança. Para voltar, seção 8.
+- **D3 — testes reais:** autorizados só como planejamento. Executar exige aprovação separada com procedimento, valor e estorno.
+- **D4 — API Key:** não cadastrar ainda; instruções na seção 4.
+- **D5 — mínimo:** R$ 1,00 por pedido (`min_charge_cents = 100` quando os cupons forem ativados), valendo também para pedidos com cupom.
+
+## 11. Cupons: mínimo de participantes por reserva (planejado, não implementado)
+
+Regra aprovada: o cupom pode exigir um número mínimo de participantes **no mesmo pedido** (padrão 1). Exemplo: `REMADAEMDOBRO`, 10%, mínimo 2.
+
+| Área | Impacto |
+| --- | --- |
+| Banco | `coupons.min_quantity integer not null default 1 check (min_quantity between 1 and 20)` (20 é o máximo por reserva no banco e no formulário; um mínimo acima das vagas da turma simplesmente não se aplica)`; cupons existentes ficam com 1 e não mudam. Nova recusa `COUPON_MIN_QUANTITY` em `coupon_rejection`, usada pela prévia e de novo dentro da criação da pré-reserva (com a turma travada). `coupon_redemptions` passa a congelar o mínimo vigente. Depois do primeiro uso, o mínimo fica travado como o percentual |
+| Desconto | igual para todos os participantes do pedido (unitário com desconto × quantidade). Compras separadas não somam |
+| Mínimo de cobrança | o total final continua ≥ R$ 1,00; abaixo disso, `COUPON_BELOW_MIN_CHARGE` |
+| Painel | campo "Mínimo de participantes por reserva" no formulário (padrão 1, inteiro ≥ 1), coluna na lista e no detalhe; edição concorrente pela mesma trava de versão |
+| API e prévia | a prévia devolve o mínimo; se a quantidade cair abaixo dele, o desconto some e a resposta traz o novo total para o cliente confirmar. O `POST /api/reservations` recebe o total que o cliente viu e recusa (409, com a prévia nova) se não bater |
+| Checkout | quantidade e cupom já fazem parte da verificação da chave de idempotência; mudar a quantidade depois de iniciar continua `MISMATCH` |
+| Testes | mínimo 1 (sem mudança), 2 com 1 e 2 participantes, quantidade reduzida entre prévia e envio, limite de usos disputado, total abaixo de R$ 1,00, edição travada depois do uso |
+
+Fica para a fase de cupons (5A/5B), com migration própria.
