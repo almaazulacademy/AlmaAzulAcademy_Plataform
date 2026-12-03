@@ -52,22 +52,30 @@ if (!db) {
     const {session,reserved}=await pending();
     await A.query("begin");
     await A.query("update public.sessions set starts_at=now()+interval '6 hours' where id=$1",[session]);
-    await confirm(B,reserved); // Ainda enxerga a sessão de 36h.
+    // Desde a Correção A, a confirmação lê a turma com FOR SHARE: espera a mudança
+    // de horário terminar e decide com o horário final (não mais com o de 36h).
+    const confirming=confirm(B,reserved);
+    await new Promise((resolve)=>setTimeout(resolve,300));
+    const waiting=(await setup.query("select count(*)::int n from pg_stat_activity where wait_event_type='Lock' and query like '%confirm_reservation_payment%'")).rows[0].n;
+    assert.equal(waiting,1,"a confirmação espera a mudança de horário");
     await A.query("commit");
+    assert.equal(await confirming,true);
     const result=await claim(C);
     assert.equal(result.length,1);
-    assert.equal(result[0].payload.origin,"SESSION_TIME_CHANGED");
+    assert.equal(result[0].payload.origin,"CONFIRMATION");
     assert.equal(result[0].payload.priority,"URGENTE");
     const states=(await setup.query("select origin,status from public.last_minute_alerts order by origin")).rows;
-    assert.deepEqual(states,[{origin:"CONFIRMATION",status:"SKIPPED"},{origin:"SESSION_TIME_CHANGED",status:"SENDING"}]);
+    assert.deepEqual(states,[{origin:"CONFIRMATION",status:"SENDING"}],"o evento de horário já está coberto pela confirmação mais nova");
   });
 
   test("pagamento ainda não visível durante mudança de horário é recuperado na próxima passagem",async()=>{
     const {session,reserved}=await pending();
     await B.query("begin"); await confirm(B,reserved);
-    await A.query("update public.sessions set starts_at=now()+interval '6 hours' where id=$1",[session]);
+    // A confirmação aberta segura a turma (FOR SHARE): a mudança de horário espera o commit.
+    const moving=A.query("update public.sessions set starts_at=now()+interval '6 hours' where id=$1",[session]);
     assert.deepEqual(await claim(C),[],"pagamento ainda não commitado não envia");
     await B.query("commit");
+    await moving;
     const result=await claim(C);
     assert.equal(result.length,1);
     assert.equal(result[0].payload.priority,"URGENTE");
