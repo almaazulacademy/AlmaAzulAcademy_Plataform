@@ -33,6 +33,7 @@ export function CashSummaryPanel({ summary }: { summary: CashSummary | null | un
     <section className="mt-8 rounded-3xl border border-ink/10 bg-white p-5 sm:p-6" aria-label="Caixa e estornos">
       <h2 className="text-lg font-semibold tracking-[-0.02em] text-ink">Caixa e estornos</h2>
       <p className="mt-1 text-sm text-ink/55">Pelos pagamentos recebidos. A InfinitePay não informa estornos ao site: só conta o que foi registrado na reserva.</p>
+      {summary.manualOnlyCount ? <p className="mt-1 text-sm text-ink/55">{summary.manualOnlyCount} reserva(s) confirmada(s) pelo painel sem pagamento online registrado ficam fora destes valores.</p> : null}
       <div className="mt-5 grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         {cards.map((card) => (
           <article key={card.label} className="rounded-2xl bg-paper p-4">

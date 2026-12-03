@@ -7,13 +7,13 @@ with deps(sig, norm) as (values
   ('public.payment_review_counters()', '45d389efdc38c1888f7aa2b4c18cf1a5'),
   ('public.settle_payment_reference(uuid,text,integer)', 'f2db6913caca9ac6dc595efcd428df73'),
   ('public.payment_refunds_append_only()', '7898d0a2086708999bad49e770846f13'),
-  ('public.payment_ledger_entries(uuid)', 'deacec213040b4ea3e92a8e84422827b'),
+  ('public.payment_ledger_entries(uuid)', 'ee82f9296f43b5b3e34da50c5eeb6d9c'),
   ('public.payment_refunded_cents(uuid,text)', '706fe179804a4aebd4b28c837877f5d6'),
   ('public.reservation_refund_state(uuid)', '5508e993da548c225eb9edabe7509419'),
   ('public.admin_record_payment_refund(uuid,uuid,text,integer,integer,timestamptz,text,text,uuid)', '2c93030643a6da46e5c74702277e2f3a'),
   ('public.admin_void_payment_refund(uuid,uuid,text,uuid)', 'eefc45533bb4639d6be500c4379d5af5'),
   ('public.admin_reservation_payments(uuid,uuid)', '7befd32c7a23d9178899cca9f6373776'),
-  ('public.admin_payment_cash_summary(uuid,integer)', '1d68dfbdf13e7947c7fe378798f94b22')
+  ('public.admin_payment_cash_summary(uuid,integer)', '87648222d73dd298348fc2ac23425eec')
 ), checks as (
   select 'FUNCAO ' || split_part(sig, '(', 1) as check_name, coalesce(md5(regexp_replace(btrim(p.prosrc, E' \t\r\n'), '\s+', ' ', 'g')), 'AUSENTE') as result,
     case when md5(regexp_replace(btrim(p.prosrc, E' \t\r\n'), '\s+', ' ', 'g')) = norm

@@ -193,6 +193,36 @@ test("caixa: bruto, estornos, líquido, sem destino e confirmada com tudo estorn
   assert.ok(after.confirmedFullyRefunded.some((item) => item.reservationId === kept.id), "confirmada com tudo estornado pede cancelamento");
 });
 
+test("remarcação: pagamento após o início confirmado pelo painel conta uma vez; cortesia manual fica fora do bruto", async () => {
+  const before = await summary();
+  // Pagou depois do início; a equipe remarca e confirma pelo painel (evento 'manual-<uuid>').
+  const late = await booking(); approve(late.id, "RF20");
+  await startSession(late.session);
+  assert.equal((await notice(late.id, "RF20")).outcome, "SESSION_STARTED");
+  await fx.rows(`update public.sessions set starts_at = now() + interval '3 days' where id = $1::uuid`, [late.session]);
+  await fx.call(`public.admin_confirm_reservation($1::uuid, $2::uuid, 'remarcado com o cliente')`, [ADMIN, late.id]);
+  assert.equal((await row(late.id)).status, "CONFIRMED");
+  // Cortesia: confirmada pelo painel sem nenhum pagamento online.
+  const gift = await booking();
+  await fx.call(`public.admin_confirm_reservation($1::uuid, $2::uuid, 'cortesia')`, [ADMIN, gift.id]);
+  const mid = await summary();
+  assert.equal(Number(mid.grossCents) - Number(before.grossCents), 7_000, "o pagamento tardio entra uma vez; a confirmação manual não é dinheiro");
+  assert.ok(!mid.loose.some((item) => item.reservationId === late.id), "o pagamento tardio sustenta a reserva remarcada");
+  assert.ok(!mid.loose.some((item) => item.reservationId === gift.id));
+  assert.equal(Number(mid.manualOnlyCount) - Number(before.manualOnlyCount), 1);
+  const view = await payments(late.id);
+  assert.deepEqual(view.payments.map((p) => p.transactionId), ["RF20"], "só a transação real pode receber estorno");
+  await assert.rejects(() => record(gift.id, "manual-qualquer", 7_000), /TRANSACTION_NOT_IN_RESERVATION/);
+  // Registrar e anular não mexem na reserva.
+  const snapshot = JSON.stringify(await row(late.id));
+  const made = await record(late.id, "RF20", 7_000);
+  assert.equal((await payments(late.id)).refundState, "FULL");
+  assert.ok((await summary()).confirmedFullyRefunded.some((item) => item.reservationId === late.id));
+  await voidRefund(made.id as string);
+  assert.equal(JSON.stringify(await row(late.id)), snapshot, "a reserva fica exatamente como estava");
+  assert.equal((await payments(late.id)).refundState, "NONE");
+});
+
 test("leitura exige administrador; funções fechadas para a API pública", async () => {
   await assert.rejects(() => fx.call(`public.admin_payment_cash_summary($1::uuid, 10)`, [INSTRUCTOR]), /ADMIN_FORBIDDEN/);
   for (const fn of [

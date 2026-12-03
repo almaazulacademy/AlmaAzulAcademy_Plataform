@@ -75,12 +75,15 @@ language sql stable security definer set search_path = public as $$
     select pe.reservation_id,
            regexp_replace(pe.provider_event_id, ':(reconciled|after-start|no-capacity|mismatch|refunded)$', '') as tx,
            pe.amount_cents,
-           pe.event_type in ('PAYMENT_CONFIRMED', 'PAYMENT_CONFIRMED_RECONCILED', 'PAYMENT_CONFIRMED_MANUAL') as confirmed,
+           pe.event_type in ('PAYMENT_CONFIRMED', 'PAYMENT_CONFIRMED_RECONCILED') as confirmed,
            pe.processed_at as seen_at,
            pe.event_type as origin
     from public.payment_events pe
     where pe.event_type in (
-      'PAYMENT_CONFIRMED', 'PAYMENT_CONFIRMED_RECONCILED', 'PAYMENT_CONFIRMED_MANUAL',
+      -- PAYMENT_CONFIRMED_MANUAL fica de fora: é decisão do painel ('manual-<uuid>'),
+      -- não dinheiro que entrou pela InfinitePay. Contá-la duplicaria o pagamento
+      -- tardio que ela confirma (remarcação) e inventaria receita nas cortesias.
+      'PAYMENT_CONFIRMED', 'PAYMENT_CONFIRMED_RECONCILED',
       'PAYMENT_AFTER_EXPIRATION', 'PAYMENT_AFTER_EXPIRATION_NO_CAPACITY', 'PAYMENT_AFTER_SESSION_START',
       'PAYMENT_AMOUNT_MISMATCH', 'PAYMENT_REFUNDED_NOT_CONFIRMED'
     ) and pe.amount_cents > 0
@@ -279,8 +282,14 @@ begin
   if not public.is_active_admin(p_actor_id) then raise exception 'ADMIN_FORBIDDEN' using errcode = '42501'; end if;
   return (
     with ledger as (
+      -- Uma reserva confirmada é sustentada por uma transação só: a que a confirmou
+      -- ou, se a confirmação foi manual (remarcação de pagamento tardio), a primeira
+      -- ainda não estornada. As demais (segundo pagamento etc.) ficam sem destino.
       select l.*, r.status::text as status, r.public_code,
-             (r.status::text in ('CONFIRMED', 'AWAITING_RESCHEDULE') and l.confirmed) as backs_reservation
+             (r.status::text in ('CONFIRMED', 'AWAITING_RESCHEDULE')
+              and row_number() over (partition by l.reservation_id
+                order by l.confirmed desc, (l.refunded_cents < l.amount_cents) desc, l.first_seen_at, l.transaction_id) = 1
+              and (l.confirmed or l.refunded_cents < l.amount_cents)) as backs_reservation
       from public.payment_ledger_entries(null) l join public.reservations r on r.id = l.reservation_id
     ), loose as (
       select * from ledger where not backs_reservation and refunded_cents < amount_cents
@@ -293,6 +302,12 @@ begin
       'monthRefundedCents', (select coalesce(sum(f.amount_cents), 0) from public.payment_refunds f
         where f.kind = 'REFUND' and f.refunded_at >= date_trunc('month', now())
           and not exists (select 1 from public.payment_refunds v where v.voids_refund_id = f.id)),
+      -- Confirmadas sem nenhum dinheiro da InfinitePay registrado (cortesia, pagamento
+      -- por fora): não entram no bruto; aparecem só como contagem.
+      'manualOnlyCount', (select count(*) from public.reservations r
+        where r.status::text in ('CONFIRMED', 'AWAITING_RESCHEDULE')
+          and exists (select 1 from public.payment_events pe where pe.reservation_id = r.id and pe.event_type = 'PAYMENT_CONFIRMED_MANUAL')
+          and not exists (select 1 from ledger l where l.reservation_id = r.id)),
       'looseCount', (select count(*) from loose),
       'looseCents', (select coalesce(sum(amount_cents - refunded_cents), 0) from loose),
       'loose', coalesce((select jsonb_agg(item) from (

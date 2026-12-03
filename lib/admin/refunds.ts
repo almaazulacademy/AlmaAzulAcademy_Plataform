@@ -52,6 +52,8 @@ export type CashSummary = {
   netCents: number;
   monthGrossCents: number;
   monthRefundedCents: number;
+  /** Confirmadas pelo painel sem dinheiro da InfinitePay registrado: fora do bruto. */
+  manualOnlyCount: number;
   looseCount: number;
   looseCents: number;
   loose: LoosePayment[];
@@ -173,6 +175,7 @@ export function parseCashSummary(value: unknown): CashSummary {
   return {
     grossCents: num(row.grossCents), refundedCents: num(row.refundedCents), netCents: num(row.netCents),
     monthGrossCents: num(row.monthGrossCents), monthRefundedCents: num(row.monthRefundedCents),
+    manualOnlyCount: num(row.manualOnlyCount),
     looseCount: num(row.looseCount), looseCents: num(row.looseCents),
     loose: rows(row.loose).map((item) => ({
       reservationId: str(item.reservationId), publicCode: str(item.publicCode), status: str(item.status),

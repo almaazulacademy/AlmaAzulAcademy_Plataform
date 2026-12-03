@@ -26,6 +26,7 @@ A InfinitePay **não tem API de estorno nem de consulta de estorno**. Na homolog
 | Bloqueio da confirmação automática | `confirm_reservation_payment` recusa uma transação com estorno registrado. A reconciliação devolve `REFUNDED`, registra `PAYMENT_REFUNDED_NOT_CONFIRMED` (sem duplicar), não ocupa vaga e não manda e-mail. O cliente no retorno vê "Pagamento estornado" |
 | Revisão | Reserva com tudo estornado sai de "Pagamentos para revisar" e dos contadores. Os alertas abertos da transação são resolvidos com a nota "Estorno registrado (id)" |
 | Painel da reserva | "Pagamentos e estornos": cada transação que trouxe dinheiro (confirmado, tardio, aprovado sem vaga, após o início, divergente, ou referência ainda não conferida), o estornado de cada uma e o histórico completo |
+| Confirmação manual | Não é dinheiro: o evento `manual-<uuid>` do painel fica fora do bruto. Na remarcação de um pagamento tardio, a transação real sustenta a reserva e conta uma vez. Confirmações pelo painel sem pagamento online (cortesia, pagamento por fora) aparecem só como contagem |
 | Painel inicial | "Caixa": bruto, estornos e líquido (total e do mês). Inclui **dinheiro sem destino**: pagamento que não sustenta reserva confirmada e não foi estornado por inteiro |
 
 A confirmação manual pelo painel **não é bloqueada**. Ela é decisão humana, e o painel mostra o estorno antes.
@@ -43,6 +44,8 @@ O site não tem como descobrir sozinho um estorno feito no app e não registrado
 - Um estorno de uma reserva **confirmada** (cliente desistiu, devolução feita no app) só aparece se for registrado. A reserva continua confirmada até alguém cancelar.
 - Um pagamento sem retorno e sem webhook continua invisível, como na Correção A.
 - O Caixa soma o que o site sabe. Ele não substitui o extrato.
+- Anular um registro de estorno total devolve a reserva à revisão (o motivo é recalculado), mas não reabre o alerta da fila de identificadores que o registro tinha resolvido.
+- Qualquer estorno registrado numa transação (mesmo parcial) bloqueia a confirmação automática dela. Se a equipe decidir manter a reserva, confirma pelo painel.
 
 ## Webhook `refunded`: não habilitado
 
