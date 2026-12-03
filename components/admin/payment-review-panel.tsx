@@ -16,6 +16,11 @@ import type { PaymentReviewItem, PaymentReviewReason, PaymentReviewReport } from
  */
 
 const REASONS: Record<PaymentReviewReason, { label: string; detail: string; severity: "critical" | "warning" }> = {
+  PAID_AFTER_SESSION_START: {
+    label: "Pago depois do início da turma",
+    detail: "O pagamento existe na InfinitePay, mas foi identificado com a experiência já iniciada. Não foi confirmado nem gerou e-mail. Remarque ou estorne.",
+    severity: "critical",
+  },
   APPROVED_NO_CAPACITY: {
     label: "Pagamento aprovado sem vaga",
     detail: "O pagamento existe na InfinitePay e a turma lotou. Exige realocação ou estorno.",

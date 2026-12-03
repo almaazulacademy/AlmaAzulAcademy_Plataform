@@ -110,6 +110,7 @@ export default async function AdminDashboardPage() {
             <p className="mt-2 text-xs text-ink/45">
               {metrics.paymentReview.onHold} em janela de segurança ·{" "}
               {metrics.paymentReview.approvedNoCapacity} aprovado(s) sem vaga ·{" "}
+              {metrics.paymentReview.paidAfterSessionStart} pago(s) após o início ·{" "}
               {metrics.paymentReview.orphanWebhooks} webhook(s) órfão(s)
             </p>
           </article>

@@ -65,6 +65,11 @@ export type ConfirmationOutcome =
   | "RECONCILED"
   /** Pago, mas a sessão lotou enquanto a reserva estava vencida. Exige tratamento humano. */
   | "NO_CAPACITY"
+  /**
+   * Pago, mas identificado com a turma já iniciada. Nunca confirma, não ocupa vaga
+   * e não envia e-mail: o pagamento fica registrado para remarcação ou estorno.
+   */
+  | "SESSION_STARTED"
   /** A InfinitePay não reconhece o pagamento como pago. Estado legítimo (Pix aguardando). */
   | "NOT_PAID"
   /** O gateway não reconheceu o pagamento, o que não prova que ele não existe. */
@@ -147,7 +152,7 @@ function result(outcome: ConfirmationOutcome): ConfirmationResult {
     confirmed: outcome === "CONFIRMED" || outcome === "ALREADY_CONFIRMED" || outcome === "RECONCILED",
     retryable: outcome === "PROVIDER_UNAVAILABLE" || outcome === "NOT_PAID" || outcome === "INCONCLUSIVE",
     definitivelyUnpaid: outcome === "NOT_PAID",
-    needsReview: outcome === "NO_CAPACITY" || outcome === "AMOUNT_MISMATCH",
+    needsReview: outcome === "NO_CAPACITY" || outcome === "AMOUNT_MISMATCH" || outcome === "SESSION_STARTED",
   };
 }
 
@@ -252,6 +257,7 @@ const REFERENCE_VERDICTS: Partial<Record<ConfirmationOutcome, "APPROVED" | "INCO
   CONFIRMED: "APPROVED",
   RECONCILED: "APPROVED",
   NO_CAPACITY: "APPROVED",
+  SESSION_STARTED: "APPROVED",
   AMOUNT_MISMATCH: "MISMATCH",
   INCONCLUSIVE: "INCONCLUSIVE",
   NOT_PAID: "INCONCLUSIVE",
@@ -503,6 +509,7 @@ async function verifyAndConfirm(
         // recusou sem gravar nada; o resultado é o mesmo da checagem inicial.
         : status === "AWAITING_RESCHEDULE" ? "AWAITING_RESCHEDULE"
         : status === "NO_CAPACITY" ? "NO_CAPACITY"
+        : status === "SESSION_STARTED" ? "SESSION_STARTED"
           : status === "AMOUNT_MISMATCH" ? "AMOUNT_MISMATCH"
             : status === "CANCELLED" || status === "SESSION_CANCELLED" ? "CANCELLED"
               : status === "NOT_FOUND" ? "RESERVATION_NOT_FOUND"
@@ -530,6 +537,8 @@ async function verifyAndConfirm(
     source,
     step: outcome === "NO_CAPACITY"
       ? "PAYMENT_APPROVED_WITHOUT_CAPACITY"
+      : outcome === "SESSION_STARTED"
+        ? "PAYMENT_AFTER_SESSION_START"
       : outcome === "RECONCILED" || outcome === "ALREADY_CONFIRMED"
         ? "RECONCILIATION_SUCCESS"
         : "RECONCILIATION_FAILED",

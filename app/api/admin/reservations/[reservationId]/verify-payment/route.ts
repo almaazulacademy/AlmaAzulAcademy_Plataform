@@ -19,6 +19,7 @@ const MESSAGES: Record<ConfirmationOutcome, string> = {
   ALREADY_CONFIRMED: "Esta reserva já estava confirmada.",
   RECONCILED: "Pagamento confirmado na InfinitePay fora do prazo de retenção. A vaga foi recuperada porque a sessão ainda tem capacidade.",
   NO_CAPACITY: "O pagamento existe na InfinitePay, mas a sessão já lotou. Não confirmei para não gerar overbooking — trate manualmente (realocação ou estorno).",
+  SESSION_STARTED: "O pagamento existe na InfinitePay, mas a experiência já tinha começado. Não confirmei nem enviei e-mail: remarque ou estorne.",
   NOT_PAID: "A InfinitePay ainda não reconhece este pagamento como pago.",
   INCONCLUSIVE: "A InfinitePay não reconheceu o pagamento com os dados que temos. Isso não prova que ele não existe: confira em Suas vendas no app antes de decidir.",
   MISSING_IDENTIFIERS: "Não recebemos a transação deste pagamento, então não dá para consultar. Confira em Suas vendas no app da InfinitePay antes de decidir.",

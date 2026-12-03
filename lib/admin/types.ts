@@ -104,6 +104,8 @@ export type PaymentReviewCounters = {
   needsReview: number;
   /** Pagamento aprovado sem vaga disponível. Nunca some sozinho. */
   approvedNoCapacity: number;
+  /** Pagamento identificado depois do início da turma. Nunca confirma sozinho. */
+  paidAfterSessionStart: number;
   /** Pré-reservas seguras na janela de segurança neste instante. */
   onHold: number;
   /** Webhooks respondidos com erro HTTP nos últimos 7 dias. */
@@ -114,6 +116,7 @@ export type PaymentReviewCounters = {
 
 /** Motivo pelo qual uma reserva entrou na fila de revisão. */
 export type PaymentReviewReason =
+  | "PAID_AFTER_SESSION_START"
   | "APPROVED_NO_CAPACITY"
   | "PAID_NOT_CONFIRMED"
   | "AMOUNT_MISMATCH"
