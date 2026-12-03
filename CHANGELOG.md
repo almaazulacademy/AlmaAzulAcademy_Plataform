@@ -3,7 +3,7 @@
 ## Pagamentos — homologação da InfinitePay pelo painel (fase 4B-2, temporária)
 
 - **Desligada por padrão**: sem `INFINITEPAY_HOMOLOGATION_ENABLED=true`, página e rotas respondem 404. Ligada, só ADMIN, conferido em cada operação.
-- `/admin/homologacao-infinitepay` faz T1–T7 pelo navegador com a API Key só no servidor: links de R$ 1,00 com pagamento único e validade, repetição do T2/T2b, consultas e anotações. Sem banco, reserva, vaga, webhook ou dado de cliente; estado em cookies HttpOnly cifrados, restritos ao caminho da página (teto de 7 KB). Envio em dois passos: resultado desconhecido só se resolve reenviando o mesmo pedido, com confirmação. Nenhum botão paga; T3 e T4 exigem autorização explícita.
+- `/admin/homologacao-infinitepay` faz T1–T7 pelo navegador com a API Key só no servidor: links de R$ 1,00 com pagamento único e validade, repetição do T2/T2b, consultas e anotações. Sem banco, reserva, vaga, webhook ou dado de cliente; estado em cookies HttpOnly cifrados, restritos ao caminho da página (teto de 7 KB). Envio em três passos (preparar, armar, enviar): um envio armado sem resultado — resposta perdida, recarga, aba fechada, rede ou função interrompida — só sai de novo com confirmação e sempre o mesmo pedido. Corpo limitado a 4 KB pelos bytes recebidos. Nenhum botão paga; T3 e T4 exigem autorização explícita.
 - Checkout, webhook e provedor sem mudança. Detalhes e remoção em [docs/infinitepay-homologacao-admin.md](docs/infinitepay-homologacao-admin.md).
 
 ## Pagamentos — roteiro da homologação real dos links protegidos (fase 4B-2)

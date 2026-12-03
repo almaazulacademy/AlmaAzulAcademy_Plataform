@@ -1,14 +1,14 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 
 import { labelClass, textareaClass } from "@/components/admin/form-styles";
 import { Button } from "@/components/ui/button";
-import type { Check, HomologationSummary, LinkTest, Prepared, Slot, SlotState, Verdict } from "@/lib/admin/infinitepay-homologation";
+import type { Check, HomologationSummary, LinkTest, Prepared, SendStatus, Slot, SlotState, Verdict } from "@/lib/admin/infinitepay-homologation";
+import { createTabSync, runExclusive, type TabSync } from "@/lib/admin/infinitepay-homologation-tabs";
 
 const ACTION_URL = "/admin/homologacao-infinitepay/acao";
-const LOCK = "alma-azul-homologacao-4b";
 const VERDICT_LABELS: Record<Verdict, string> = { PENDENTE: "Pendente", APROVADO: "Aprovado", REPROVADO: "Reprovado", INCONCLUSIVO: "Inconclusivo" };
 const VERDICT_STYLES: Record<Verdict, string> = {
   PENDENTE: "bg-mist text-ink/70",
@@ -42,11 +42,12 @@ export function InfinitePayHomologationPanel({ summary, notice }: { summary: Hom
   const slots = summary.slots;
   const locked = summary.health === "INCONSISTENTE";
 
+  // Um canal por página; fechado (e o ouvinte removido) ao sair.
+  const tabs = useRef<TabSync | null>(null);
   useEffect(() => {
-    if (typeof BroadcastChannel === "undefined") return;
-    const channel = new BroadcastChannel(LOCK);
-    channel.onmessage = () => router.refresh();
-    return () => channel.close();
+    const sync = createTabSync(() => router.refresh());
+    tabs.current = sync;
+    return () => { sync.close(); if (tabs.current === sync) tabs.current = null; };
   }, [router]);
 
   const send = async (body: Record<string, unknown>) => {
@@ -72,16 +73,11 @@ export function InfinitePayHomologationPanel({ summary, notice }: { summary: Hom
         setMessage("Sem conexão. Se havia um envio em andamento, o resultado é desconhecido: recarregue a página antes de tentar de novo.");
       } finally {
         router.refresh();
-        try { new BroadcastChannel(LOCK).postMessage("mudou"); } catch { /* sem canal entre abas */ }
+        tabs.current?.notify();
         setBusy(null);
       }
     };
-    const locks = (navigator as Navigator & { locks?: LockManager }).locks;
-    if (!locks) return job();
-    await locks.request(LOCK, { ifAvailable: true }, async (lock) => {
-      if (!lock) { setMessage("Outra aba está fazendo uma operação da homologação. Use uma aba só."); setBusy(null); return; }
-      await job();
-    });
+    await runExclusive(job, () => { setMessage("Outra aba está fazendo uma operação da homologação. Use uma aba só."); setBusy(null); });
   };
   const post: Post = (body) => send(body);
   const simple = (key: string, body: Record<string, unknown>) => run(key, async () => String((await post(body)).payload.message ?? "Feito."));
@@ -99,7 +95,7 @@ export function InfinitePayHomologationPanel({ summary, notice }: { summary: Hom
         <TestCard slot="t1" state={slots.t1} title="T1 — Criar link protegido" money={false} post={post} run={run} busy={busy}
           goal="A InfinitePay aceita o pedido com pagamento único e validade de 60 minutos."
           steps={<><li>Toque em <em>Preparar e enviar</em>.</li><li>Aprova se aparecer “link criado”.</li><li><strong>Não pague este link.</strong> Ele serve para o T2.</li></>}>
-          <LinkFlow test="t1" state={slots.t1} run={run} post={post} busy={busy} doNotPay />
+          <LinkFlow test="t1" state={slots.t1} status={summary.sendStatus.t1} run={run} post={post} busy={busy} doNotPay />
         </TestCard>
 
         <TestCard slot="t2" state={slots.t2} title="T2 — Repetir o mesmo pedido" money={false} post={post} run={run} busy={busy}
@@ -119,19 +115,19 @@ export function InfinitePayHomologationPanel({ summary, notice }: { summary: Hom
         <TestCard slot="t5" state={slots.t5} title="T5 — Link vencido" money={false} post={post} run={run} busy={busy}
           goal="Um link vencido não aceita pagamento."
           steps={<><li>Toque em <em>Preparar e enviar</em> (vale cerca de 3 minutos).</li><li>Espere até o horário indicado e só então abra o link.</li><li>Aprova se não der para gerar Pix nem digitar cartão. <strong>Não pague em hipótese nenhuma.</strong></li></>}>
-          <LinkFlow test="t5" state={slots.t5} run={run} post={post} busy={busy} doNotPay openAfter={plusMinute(slots.t5.link?.validUntil)} />
+          <LinkFlow test="t5" state={slots.t5} status={summary.sendStatus.t5} run={run} post={post} busy={busy} doNotPay openAfter={plusMinute(slots.t5.link?.validUntil)} />
         </TestCard>
 
         <TestCard slot="t3" state={slots.t3} title="T3 — Pagamento único (💰 R$ 1,00)" money post={post} run={run} busy={busy}
           goal="O link aceita um pagamento e bloqueia o segundo."
           steps={<><li>Autorize e prepare o link.</li><li>Abra o link e pague <strong>uma vez</strong>, com Pix de R$ 1,00. Ao terminar, toque em continuar: o navegador volta para cá e a consulta acontece sozinha.</li><li>Abra o mesmo link de novo e veja se ele deixa iniciar outra cobrança. <strong>Se deixar gerar outro Pix ou digitar cartão, PARE e não pague</strong> — isso já reprova.</li><li>Anote o que viu.</li></>}>
-          <LinkFlow test="t3" state={slots.t3} run={run} post={post} busy={busy} financial />
+          <LinkFlow test="t3" state={slots.t3} status={summary.sendStatus.t3} run={run} post={post} busy={busy} financial />
         </TestCard>
 
         <TestCard slot="t4" state={slots.t4} title="T4 — Pix gerado antes do vencimento e pago depois (💰 até R$ 1,00)" money post={post} run={run} busy={busy}
           goal="Descobrir, sem presumir, o que acontece: recusado, aceito e reconhecido, ou aceito e não reconhecido."
           steps={<><li>Só com a sua autorização específica para este teste.</li><li>Prepare o link (vale cerca de 5 minutos), abra e gere o Pix já. <strong>Não pague ainda.</strong></li><li>Pague o Pix só depois do horário indicado (1 min após o vencimento).</li><li>Anote: o banco recusou? foi aceito e a consulta mostra pago? saiu dinheiro e nada aparece? No último caso, não pague de novo.</li></>}>
-          <LinkFlow test="t4" state={slots.t4} run={run} post={post} busy={busy} financial payAfter={plusMinute(slots.t4.link?.validUntil)} />
+          <LinkFlow test="t4" state={slots.t4} status={summary.sendStatus.t4} run={run} post={post} busy={busy} financial payAfter={plusMinute(slots.t4.link?.validUntil)} />
         </TestCard>
 
         <TestCard slot="t6" state={slots.t6} title="T6 — Consultas coerentes" money={false} post={post} run={run} busy={busy}
@@ -197,25 +193,34 @@ function TestCard({ slot, state, title, goal, steps, money, children, post, run,
   );
 }
 
-/** Preparar → enviar. Resultado desconhecido só se resolve reenviando o mesmo pedido, com confirmação. */
-function LinkFlow({ test, state, run, post, busy, financial, doNotPay, openAfter, payAfter }: { test: LinkTest; state: SlotState; run: Run; post: Post; busy: string | null; financial?: boolean; doNotPay?: boolean; openAfter?: string; payAfter?: string }) {
+/**
+ * Preparar → armar → enviar. "Armar" grava, antes do envio, que ele vai começar:
+ * se o resultado não for registrado (resposta perdida, página recarregada, aba
+ * fechada, rede, função interrompida), o pedido fica como "envio sem resultado" e
+ * só sai de novo com confirmação explícita — sempre o mesmo pedido.
+ */
+function LinkFlow({ test, state, status, run, post, busy, financial, doNotPay, openAfter, payAfter }: { test: LinkTest; state: SlotState; status: SendStatus | null; run: Run; post: Post; busy: string | null; financial?: boolean; doNotPay?: boolean; openAfter?: string; payAfter?: string }) {
   const [authorized, setAuthorized] = useState(false);
   const [typed, setTyped] = useState("");
   const [resendOk, setResendOk] = useState(false);
   const [discard, setDiscard] = useState("");
   const link = state.link;
   const url = createdUrl(link);
-  const unknown = Boolean(link && !url && (link.attempts.some((item) => item.outcome === "INCONCLUSIVA") || (link.attempts.length === 0 && Date.now() - link.preparedAt > 60_000)));
-  const definite = Boolean(link && !url && link.attempts.at(-1)?.outcome === "DEFINITIVA");
+  const uncertain = status === "ENVIO_SEM_RESULTADO" || status === "INCONCLUSIVO";
 
+  const armAndSend = async (resend: boolean) => {
+    const armed = await post({ action: "armar", test, resend });
+    if (!armed.ok || typeof armed.payload.token !== "string") return String(armed.payload.message ?? "Não foi possível enviar.");
+    const sent = await post({ action: "enviar", test, token: armed.payload.token });
+    return String(sent.payload.message ?? (sent.ok ? "Feito." : "Não foi possível enviar."));
+  };
   const prepareAndSend = run(test, async () => {
     const prepared = await post({ action: "preparar", test, ...(financial ? { confirmation: typed } : {}) });
     if (!prepared.ok) return String(prepared.payload.message ?? "Não foi possível preparar.");
-    const sent = await post({ action: "enviar", test, resend: false });
-    return String(sent.payload.message ?? (sent.ok ? "Feito." : "Não foi possível enviar."));
+    return armAndSend(false);
   });
-  const resend = run(test, async () => String((await post({ action: "enviar", test, resend: true })).payload.message ?? "Feito."));
-  const firstSend = run(test, async () => String((await post({ action: "enviar", test, resend: false })).payload.message ?? "Feito."));
+  const sendFirst = run(test, () => armAndSend(false));
+  const resend = run(test, () => armAndSend(true));
   const drop = run(test, async () => String((await post({ action: "descartar", test, confirmation: discard })).payload.message ?? "Feito."));
 
   return (
@@ -242,9 +247,10 @@ function LinkFlow({ test, state, run, post, busy, financial, doNotPay, openAfter
           <p>Pedido <span className="font-mono text-xs">{link.orderNsu}</span> · R$ 1,00 · pagamento único · vale até <strong>{time(link.validUntil)}</strong></p>
           {link.attempts.length ? (
             <ul className="mt-1 space-y-0.5">
-              {link.attempts.map((item) => <li key={item.at}>{time(item.at)}: {item.resend ? "reenvio" : "envio"} — HTTP {item.http || "sem resposta"} · {OUTCOME_LABELS[item.outcome]}{item.error ? ` (${item.error})` : ""}</li>)}
+              {link.attempts.map((item) => <li key={`${item.at}-${item.token}`}>{time(item.at)}: {item.resend ? "reenvio confirmado" : "envio"} — HTTP {item.http || "sem resposta"} · {OUTCOME_LABELS[item.outcome]}{item.error ? ` (${item.error})` : ""}</li>)}
             </ul>
-          ) : <p className="mt-1 text-ink/60">Preparado em {time(link.preparedAt)}; nenhum resultado de envio registrado.</p>}
+          ) : null}
+          {status === "NUNCA_ENVIADO" ? <p className="mt-1 text-ink/60">Preparado em {time(link.preparedAt)}; ainda não enviado.</p> : null}
           {url ? (
             <p className="mt-2 break-all">
               <a href={url} target="_blank" rel="noopener noreferrer" className="font-semibold text-lake underline">Abrir link de pagamento</a>
@@ -255,10 +261,15 @@ function LinkFlow({ test, state, run, post, busy, financial, doNotPay, openAfter
           {url && openAfter ? <p className="mt-1 font-semibold text-ink">Abra só depois de {openAfter}.</p> : null}
           {url && payAfter ? <p className="mt-1 font-semibold text-amber-900">Gere o Pix agora; pague só depois de {payAfter}.</p> : null}
 
-          {!url && link.attempts.length === 0 && !unknown ? <ActionButton className="mt-3" label="Enviar pedido" busy={busy === test} onClick={firstSend} /> : null}
-          {!url && (unknown || definite) ? (
+          {status === "NUNCA_ENVIADO" || status === "RECUSADO" ? (
+            <>
+              {status === "RECUSADO" ? <p className="mt-2 text-ink/80">A InfinitePay recusou o envio; nenhum link foi criado. Você pode enviar o mesmo pedido de novo.</p> : null}
+              <ActionButton className="mt-3" label={status === "RECUSADO" ? "Enviar o mesmo pedido de novo" : "Enviar pedido"} busy={busy === test} onClick={sendFirst} />
+            </>
+          ) : null}
+          {uncertain ? (
             <div className="mt-3 rounded-xl border border-amber-300 bg-white p-3">
-              {unknown ? <p className="text-sm text-amber-950"><strong>Resultado desconhecido.</strong> Um link pode ter sido criado. Reenviar manda exatamente o mesmo pedido; a InfinitePay pode devolver o mesmo link ou criar outro (isso ainda não foi comprovado). Na dúvida, confira Suas vendas.</p> : <p className="text-sm text-ink/80">A InfinitePay recusou o envio; nenhum link foi criado. Você pode reenviar o mesmo pedido.</p>}
+              <p className="text-sm text-amber-950"><strong>{status === "ENVIO_SEM_RESULTADO" ? "Envio iniciado sem resultado registrado." : "Resultado desconhecido."}</strong> {status === "ENVIO_SEM_RESULTADO" ? "A resposta pode ter se perdido, a página pode ter sido recarregada ou a aba fechada." : null} O pedido pode já ter sido processado e um link pode existir. Reenviar manda exatamente o mesmo pedido; a InfinitePay pode devolver o mesmo link ou criar outro (isso ainda não foi comprovado). Na dúvida, confira Suas vendas.</p>
               <label className="mt-2 flex items-start gap-2 text-sm">
                 <input type="checkbox" className="mt-1" checked={resendOk} onChange={(event) => setResendOk(event.target.checked)} />
                 Entendo e quero reenviar o mesmo pedido.

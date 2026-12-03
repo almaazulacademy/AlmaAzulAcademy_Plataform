@@ -3,7 +3,7 @@
 [Roteiro T1–T7](infinitepay-homologacao-real.md) · [Link protegido (4B-1)](infinitepay-link-protegido.md)
 
 **Estado (02/12/2026):**
-- PR draft #83, segunda rodada, com as correções da revisão técnica. Nada foi publicado.
+- PR draft #83, rodada final, com as correções da revisão técnica e dos três pontos restantes. Nada foi publicado.
 - `INFINITEPAY_HOMOLOGATION_ENABLED` está ausente.
 - A página existe para o dono da conta fazer T1–T7 só pelo navegador e pelo celular, sem Terminal e sem ver a API Key.
 
@@ -19,7 +19,8 @@ A `INFINITEPAY_API_KEY` foi cadastrada como Sensitive e só em Production. A Ver
 | `lib/admin/infinitepay-homologation-http.ts` | Request → Response: régua de acesso, cookies e redirecionamentos (testado de verdade) |
 | `lib/admin/infinitepay-homologation-server.ts` | Liga à chave, à handle, à sessão e à origem. Sessão e origem são carregadas só quando a variável está ligada |
 | `/admin/homologacao-infinitepay` | Página: um cartão por teste. Fora do menu e `noindex` |
-| `POST /admin/homologacao-infinitepay/acao` | `preparar`, `enviar`, `descartar`, `repetir` (T2), `variar` (T2b), `consultar`, `anotar`, `reiniciar` |
+| `POST /admin/homologacao-infinitepay/acao` | `preparar`, `armar`, `enviar`, `descartar`, `repetir` (T2), `variar` (T2b), `consultar`, `anotar`, `reiniciar` |
+| `lib/admin/infinitepay-homologation-tabs.ts` | Navegador: um canal por página entre abas (BroadcastChannel) e trava de uma operação por vez (Web Locks), com alternativa sem suporte |
 | `GET /admin/homologacao-infinitepay/retorno` | Volta da InfinitePay depois de um pagamento |
 
 As duas rotas ficam **sob o caminho da página**, não em `/api/admin`. Assim, o cookie da homologação nunca acompanha outras requisições: o site público, o checkout e o resto do painel não o recebem. O middleware do painel exige sessão em `/admin/*` antes da rota.
@@ -30,32 +31,45 @@ As duas rotas ficam **sob o caminho da página**, não em `/api/admin`. Assim, o
 2. Variável desligada: 404, antes de consultar a sessão.
 3. Sem sessão: 401 na ação; no retorno, redireciona para o login sem parâmetros.
 4. Papel diferente de ADMIN: 403.
-5. `POST` de outra origem ou sem `Origin`: 403. Corpo acima de 4 KB: 413.
-6. O núcleo confere tudo de novo.
+5. `POST` de outra origem ou sem `Origin`: 403.
+6. Corpo acima de 4 KB: 413. O limite vale para os **bytes efetivamente recebidos**, lidos em partes, e a leitura para assim que passa do teto. O `Content-Length` declarado só serve para recusar mais cedo: ausente ou mentiroso, não muda nada.
+7. O núcleo confere tudo de novo.
 
-### Envio em dois passos (resultado desconhecido nunca vira identificador novo)
+### Envio em três passos (nunca automático; resultado desconhecido nunca vira identificador novo)
 
-1. **`preparar`** grava no estado o pedido, sem falar com ninguém:
+1. **`preparar`** grava no estado o pedido, sem rede:
    - `order_nsu` = `homolog-4b-<teste>-<sessão>-<sequência>`, determinístico;
    - validade arredondada ao minuto seguinte, para que duas preparações quase simultâneas resultem no mesmo pedido.
-2. **`enviar`** manda **exatamente** esses bytes. O hash é conferido; se a configuração mudou, recusa.
-3. **Resultado do envio:**
+2. **`armar`** grava no estado, **antes** de qualquer chamada, que um envio vai começar, com um token de uso único. Não usa a rede.
+3. **`enviar`** só aceita o token do envio armado e manda **exatamente** os bytes preparados:
+   - o hash é conferido, e o token tem de ser o atual;
+   - o token só vale uma vez (barrado se já registrado no estado ou já usado nesta instância) e expira em 2 min;
+   - o limite de frequência vem só depois dessas validações.
+4. **Situação do envio**, calculada só a partir do estado gravado:
 
-   | Resultado | Quando |
-   | --- | --- |
-   | `SUCESSO` | 2xx com link https válido |
-   | `DEFINITIVA` | 400, 401, 403, 404 ou 422: a InfinitePay disse que não criou |
-   | `INCONCLUSIVA` | todo o resto: timeout, rede, 5xx, 408, 429, 2xx sem link, resposta ilegível |
+   | Situação | Quando | O que se pode fazer |
+   | --- | --- | --- |
+   | `NUNCA_ENVIADO` | preparado e nunca armado | armar e enviar, sem confirmação |
+   | `ENVIO_SEM_RESULTADO` | armado e sem resultado registrado | **só com confirmação explícita** |
+   | `INCONCLUSIVO` | timeout, rede, 5xx, 408, 429, 2xx sem link, resposta ilegível | **só com confirmação explícita** |
+   | `RECUSADO` | 400, 401, 403, 404 ou 422: a InfinitePay disse que não criou | enviar o mesmo pedido de novo |
+   | `COM_LINK` | 2xx com link https válido | usar o link |
 
-4. **Depois de um resultado inconclusivo**, ou de um pedido preparado há mais de 1 minuto sem resultado registrado (a resposta pode ter se perdido no caminho até o navegador):
-   - não se prepara outro;
-   - só se **reenvia o mesmo pedido**, com confirmação explícita (`resend: true`);
-   - ou se **descarta**, digitando `DESCARTAR`. Não é possível descartar um pedido que já tem link ou retorno de pagamento.
-5. **Limites:** até 3 envios por pedido. Não reenvia se faltam menos de 2 min de validade. Até 2 descartes por teste.
+   `ENVIO_SEM_RESULTADO` cobre, sem depender de tempo:
+   - resposta perdida no caminho até o navegador;
+   - página recarregada;
+   - aba fechada;
+   - falha de rede;
+   - função interrompida.
 
-**Recuperação quando a resposta não chegou ao navegador:** o pedido preparado já está no cookie, porque a preparação respondeu antes do envio. Depois de recarregar, a página mostra "resultado desconhecido" e oferece reenviar o mesmo pedido ou descartar.
+   O armado só é gravado antes do envio, então "nunca enviado" quer dizer que o envio de fato não saiu: se a resposta do próprio armar se perdeu, o navegador nem recebeu o token.
+5. **Reenvio:** sempre o mesmo pedido, armado de novo com `resend: true` e registrado como "reenvio confirmado".
+6. **Descarte:** digitando `DESCARTAR`. Não é possível descartar um pedido que já tem link ou retorno de pagamento.
+7. **Limites:** até 3 envios e 6 armações por pedido. Não envia se faltam menos de 2 min de validade.
 
-**Não presumimos idempotência da InfinitePay.** Reenviar o mesmo pedido pode devolver o mesmo link ou criar outro; isso é exatamente o que o T2 mede.
+**Bytes idênticos não garantem idempotência.** Reenviar o mesmo pedido pode devolver o mesmo link ou criar outro; é o que o T2 mede.
+
+**Limitação, sem armazenamento compartilhado:** o uso de um token fica registrado no cookie, mas só quando a resposta chega, e na memória da instância que o recebeu. Repetir o **mesmo** token numa **outra** instância, com a resposta original perdida, passaria (há teste que documenta isso). O painel nunca reaproveita um token: depois de recarregar, mostra "envio sem resultado" e exige confirmação, que gera um token novo. Só uma requisição montada à mão, por um ADMIN, chegaria a esse caso.
 
 ### Estado: cookies cifrados, restritos e pequenos
 
@@ -101,7 +115,7 @@ A aplicação não grava nem registra esses valores: os logs só têm códigos `
 | Cenário | O que acontece |
 | --- | --- |
 | Duplo clique na mesma aba | O botão fica travado e cada clique leva um identificador único, processado uma vez |
-| Duas abas no mesmo navegador | A trava entre abas (Web Locks) permite uma operação por vez; as outras abas se atualizam (BroadcastChannel). A página pede "use uma aba só" |
+| Duas abas no mesmo navegador | A trava entre abas (Web Locks) permite uma operação por vez; as outras abas se atualizam por **um único** canal por página (BroadcastChannel), com o ouvinte removido e o canal fechado ao sair. A página pede "use uma aba só" |
 | Duas requisições na mesma instância do servidor | O intervalo de 5 s em memória barra a segunda (testado) |
 | Duas instâncias ao mesmo tempo, a partir do mesmo estado | Ambas preparam o **mesmo** pedido (mesmos bytes) e **podem enviar os dois**. Se a InfinitePay não devolver o mesmo link, existirão dois links pagáveis do mesmo teste |
 | Navegador sem Web Locks | Só a trava da aba e o intervalo do servidor |
@@ -118,7 +132,7 @@ A aplicação não grava nem registra esses valores: os logs só têm códigos `
 
 ## Testes
 
-- `tests/infinitepay-homologation-admin.test.ts`: 19 testes, sem rede e sem banco.
+- `tests/infinitepay-homologation-admin.test.ts`: 24 testes, sem rede e sem banco. A rodada final acrescentou: envio armado sem resultado exigindo confirmação imediata; token obrigatório, de uso único e com prazo; corpo limitado pelos bytes reais (com e sem `Content-Length`, `Content-Length` mentiroso, em partes); e o ciclo de vida do canal e da trava entre abas.
   - **Regressão de cada achado:**
     - **A1:** nomes herdados e valores inesperados recusados antes de qualquer efeito, com o protótipo intacto.
     - **A2:** atributos dos cookies e pior caso dentro do teto.
@@ -134,7 +148,7 @@ A aplicação não grava nem registra esses valores: os logs só têm códigos `
 - **Visual** (ambiente isolado `homologation:coupons`, chave e handle fictícias, sem nenhum envio à InfinitePay):
   - estado inconsistente e reinício pela tela;
   - pedido preparado;
-  - resultado desconhecido após 1 min, com reenvio e descarte travados até confirmar;
+  - resultado desconhecido com reenvio e descarte travados até confirmar (rodada anterior; o critério de 1 min foi substituído pelo envio armado);
   - envio sem confirmação recusado pelo servidor;
   - descarte;
   - sem sessão (o middleware redireciona e a página mostra "sessão expirada");
@@ -166,10 +180,12 @@ A aplicação não grava nem registra esses valores: os logs só têm códigos `
 
 **Desligar a página não invalida links já emitidos.** Cada link de teste continua pagável até a validade (T1 e T3 até 60 min). Um pagamento que chegue depois disso aparece em Suas vendas e é estornado pelo app.
 
-## Riscos que continuam
+## Riscos residuais aceitos para esta ferramenta temporária
 
-- Duas instâncias simultâneas podem enviar o mesmo pedido duas vezes. Bytes idênticos; o resultado depende da InfinitePay. Mitigado pela trava entre abas e pela orientação de uma aba só.
-- A URL de retorno com identificadores e comprovante fica no histórico do navegador e talvez nos registros da Vercel.
-- Apagar todos os cookies é indistinguível do começo; o aviso manda conferir Suas vendas.
-- Limites por navegador e por instância, não globais.
-- Código temporário em Production enquanto a homologação durar: desligado por padrão, só ADMIN, sem banco, com remoção prevista.
+1. **Concorrência entre instâncias da Vercel:** duas instâncias ao mesmo tempo podem enviar o mesmo pedido (mesmos bytes) duas vezes. O mesmo vale para repetir um token já usado em outra instância, se a resposta original se perdeu. Sem armazenamento compartilhado, não há garantia global.
+2. **Idempotência depende da InfinitePay:** bytes idênticos não garantem o mesmo link; o T2 mede isso.
+3. **Identificadores na URL de retorno:** a URL completa, com o comprovante, aparece uma vez no histórico do navegador e talvez nos registros da Vercel. A aplicação não a grava nem a registra.
+4. **Exclusão completa dos cookies não é detectável:** sem estado no servidor, é indistinguível do começo. A página manda conferir Suas vendas.
+5. **Limites de chamadas não são globais:** valem por navegador e por instância.
+6. **Links já emitidos continuam válidos depois de desligar a página:** até 60 min; pagamentos tardios aparecem em Suas vendas e são estornados pelo app.
+7. **Código temporário em Production** enquanto a homologação durar: desligado por padrão, só ADMIN, sem banco, com remoção prevista.

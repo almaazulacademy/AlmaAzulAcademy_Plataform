@@ -53,6 +53,45 @@ export function serializeCookie(item: CookieWrite, production: boolean) {
   ].join("; ");
 }
 
+/** Teto do corpo da ação, contado nos bytes realmente recebidos. */
+export const MAX_BODY_BYTES = 4_096;
+
+/**
+ * Lê o corpo em partes e para assim que passar do teto, sem carregar o resto na
+ * memória. O `Content-Length` declarado só serve para recusar mais cedo; o que
+ * vale é o que chega. JSON inválido vira `null` (recusado adiante como 400).
+ */
+export async function readLimitedJson(request: Request, limit: number): Promise<{ tooLarge: boolean; value: unknown }> {
+  const declared = Number(request.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > limit) return { tooLarge: true, value: null };
+  if (!request.body) return { tooLarge: false, value: null };
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => undefined);
+        return { tooLarge: true, value: null };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { tooLarge: false, value: null };
+  }
+  const bytes = new Uint8Array(total);
+  let offset = 0;
+  for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+  try {
+    return { tooLarge: false, value: JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes)) };
+  } catch {
+    return { tooLarge: false, value: null };
+  }
+}
+
 export function parseCookieHeader(header: string | null) {
   const jar = new Map<string, string>();
   for (const part of (header ?? "").split(";")) {
@@ -80,9 +119,9 @@ export async function actionResponse(request: Request, env: HttpEnv): Promise<Re
   if (!("actor" in access)) return json(access.status, { message: access.message });
   const sameOrigin = await env.sameOrigin(request);
   if (!sameOrigin) return json(403, { message: "Origem da solicitação inválida." });
-  const length = Number(request.headers.get("content-length") ?? "0");
-  if (length > 4_096) return json(413, { message: "Solicitação grande demais." });
-  const body: unknown = await request.json().catch(() => null);
+  const read = await readLimitedJson(request, MAX_BODY_BYTES);
+  if (read.tooLarge) return json(413, { message: "Solicitação grande demais." });
+  const body = read.value;
   try {
     return fromOutcome(await handleAction(body, env.deps(access.actor, parseCookieHeader(request.headers.get("cookie"))), sameOrigin), env.production);
   } catch {

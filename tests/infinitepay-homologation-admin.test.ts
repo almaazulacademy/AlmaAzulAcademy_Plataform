@@ -8,9 +8,10 @@ import test, { beforeEach } from "node:test";
 
 import {
   COOKIE_BUDGET, COOKIE_NAMES, GATEWAY_TIMEOUT_MS, HOMOLOGATION_PATH, LIMITS, PRICE_CENTS, RETURN_PATH, SESSION_MS, classify, cookieName,
-  handleAction, handleReturn, isHomologationEnabled, parseAction, readState, resetMemoryLimits, seal, unseal, type Deps,
+  handleAction, handleReturn, isHomologationEnabled, parseAction, readState, resetMemoryLimits, seal, sendStatus, summarize, unseal, type Deps,
 } from "../lib/admin/infinitepay-homologation.ts";
-import { actionResponse, authorize, parseCookieHeader, returnResponse, type HttpEnv } from "../lib/admin/infinitepay-homologation-http.ts";
+import { MAX_BODY_BYTES, actionResponse, authorize, parseCookieHeader, readLimitedJson, returnResponse, type HttpEnv } from "../lib/admin/infinitepay-homologation-http.ts";
+import { TAB_CHANNEL, createTabSync, runExclusive, type ChannelLike } from "../lib/admin/infinitepay-homologation-tabs.ts";
 
 const KEY = "inchk_chave_ficticia_homologacao_123456";
 const ADMIN = { userId: "a0000000-0000-4000-8000-000000000001", role: "ADMIN" };
@@ -66,7 +67,13 @@ async function create(h: H, test: "t1" | "t3" | "t4" | "t5") {
   const prepared = await h.act({ action: "preparar", test, ...(test === "t3" || test === "t4" ? { confirmation: "AUTORIZO" } : {}) });
   assert.equal(prepared.status, 200, JSON.stringify(prepared.body));
   h.tick();
-  return h.act({ action: "enviar", test, resend: false });
+  return sendLink(h, test);
+}
+/** Arma e envia, como os botões de envio: o token só existe na resposta do armar. */
+async function sendLink(h: H, test: "t1" | "t3" | "t4" | "t5", resend = false) {
+  const armed = await h.act({ action: "armar", test, resend });
+  if (armed.status !== 200) return armed;
+  return h.act({ action: "enviar", test, token: String(armed.body.token) });
 }
 
 beforeEach(() => resetMemoryLimits());
@@ -78,7 +85,7 @@ test("A1: nomes herdados e valores inesperados são recusados antes de qualquer 
   const bad: unknown[] = [];
   const hostile = ["__proto__", "constructor", "prototype", "toString", "hasOwnProperty", "valueOf", "T1", " t1", "", null, 1, true, [], {}];
   for (const value of [...hostile, "t2", "t2b", "t6", "t7"]) {
-    bad.push({ action: "preparar", test: value }, { action: "enviar", test: value, resend: false }, { action: "descartar", test: value, confirmation: "DESCARTAR" });
+    bad.push({ action: "preparar", test: value }, { action: "armar", test: value, resend: false }, { action: "enviar", test: value, token: "0123456789abcdef" }, { action: "descartar", test: value, confirmation: "DESCARTAR" });
   }
   for (const value of hostile) {
     bad.push({ action: "anotar", slot: value, verdict: "APROVADO", note: "" }, { action: "anotar", slot: "t1", verdict: value, note: "" });
@@ -90,6 +97,10 @@ test("A1: nomes herdados e valores inesperados são recusados antes de qualquer 
     { action: "preparar", test: "t1", minutes: 120 },
     { action: "preparar", test: "t3", confirmation: "x".repeat(17) },
     { action: "repetir", extra: 1 },
+    { action: "enviar", test: "t1", token: "curto" },
+    { action: "enviar", test: "t1", token: "0123456789ABCDEF" },
+    { action: "enviar", test: "t1", resend: true },
+    { action: "armar", test: "t1", resend: "sim" },
     { action: "anotar", slot: "t1", verdict: "APROVADO", note: "x".repeat(LIMITS.noteChars + 1) },
     { action: "reiniciar", confirmation: "REINICIAR", checked: "sim" },
   );
@@ -241,30 +252,68 @@ test("M1: a InfinitePay processou mas a resposta não chegou — reenvio só do 
   const h = harness({}, ["processed-then-timeout"]);
   await h.act({ action: "preparar", test: "t3", confirmation: "AUTORIZO" });
   h.tick();
-  const lost = await h.act({ action: "enviar", test: "t3", resend: false });
-  assert.deepEqual([lost.status, h.state().slots.t3?.link?.attempts[0]?.outcome], [504, "INCONCLUSIVA"]);
+  const lost = await sendLink(h, "t3");
+  assert.deepEqual([lost.status, h.state().slots.t3?.link?.attempts[0]?.outcome, sendStatus(h.state().slots.t3?.link)], [504, "INCONCLUSIVA", "INCONCLUSIVO"]);
   h.tick();
   assert.equal((await h.act({ action: "preparar", test: "t3", confirmation: "AUTORIZO" })).status, 409, "não prepara outro por cima");
-  const blocked = await h.act({ action: "enviar", test: "t3", resend: false });
+  const blocked = await sendLink(h, "t3");
   assert.deepEqual([blocked.status, blocked.body.needsResend], [409, true]);
   assert.equal(h.sent.length, 1);
-  const again = await h.act({ action: "enviar", test: "t3", resend: true });
+  const again = await sendLink(h, "t3", true);
   assert.equal(again.status, 201);
   assert.equal(h.sent[1].body, h.sent[0].body, "mesmos bytes: mesmo order_nsu e mesma validade");
   assert.match(JSON.parse(h.sent[0].body).order_nsu, /^homolog-4b-t3-[0-9a-f]{12}-1$/);
+  assert.equal(h.state().slots.t3?.link?.attempts[1]?.resend, true, "o reenvio fica registrado como confirmado");
 });
 
-test("M1: resposta perdida no caminho até o navegador — depois de 1 min, o envio exige confirmação de reenvio", async () => {
+test("M1: envio armado sem resultado (resposta perdida, recarga, aba fechada, função interrompida) exige confirmação já — sem esperar tempo nenhum", async () => {
   const h = harness();
   await h.act({ action: "preparar", test: "t1" });
+  assert.equal(sendStatus(h.state().slots.t1?.link), "NUNCA_ENVIADO");
+  const armed = await h.act({ action: "armar", test: "t1", resend: false });
+  assert.equal(armed.status, 200);
+  assert.equal(sendStatus(h.state().slots.t1?.link), "ENVIO_SEM_RESULTADO", "armado: o envio pode ter começado");
   h.tick();
-  await handleAction({ action: "enviar", test: "t1", resend: false, nonce: nonce() }, h.deps, true); // cookie não aplicado: resposta perdida
-  h.tick(LIMITS.freshPreparationMs);
-  const blocked = await h.act({ action: "enviar", test: "t1", resend: false });
-  assert.deepEqual([blocked.status, blocked.body.needsResend], [409, true]);
-  await h.act({ action: "enviar", test: "t1", resend: true });
+  // A requisição de envio sai, mas o cookie da resposta nunca chega ao navegador.
+  await handleAction({ action: "enviar", test: "t1", token: String(armed.body.token), nonce: nonce() }, h.deps, true);
+  assert.equal(h.sent.length, 1);
+  assert.equal(sendStatus(h.state().slots.t1?.link), "ENVIO_SEM_RESULTADO");
+  assert.equal(summarize(h.state()).sendStatus.t1, "ENVIO_SEM_RESULTADO", "a página mostra o estado conservador");
+  const blocked = await h.act({ action: "armar", test: "t1", resend: false });
+  assert.deepEqual([blocked.status, blocked.body.needsResend], [409, true], "sem confirmação, não arma de novo — no mesmo instante");
+  // Repetir o mesmo envio (mesmo token) é barrado nesta instância.
+  assert.equal((await h.act({ action: "enviar", test: "t1", token: String(armed.body.token) })).status, 409);
+  // Armado e nunca enviado (aba fechada antes do envio) também exige confirmação.
+  const closed = harness();
+  await closed.act({ action: "preparar", test: "t5" });
+  await closed.act({ action: "armar", test: "t5", resend: false });
+  assert.equal((await closed.act({ action: "armar", test: "t5", resend: false })).status, 409);
+  assert.equal(closed.sent.length, 0);
+  h.tick();
+  const again = await sendLink(h, "t1", true);
+  assert.equal(again.status, 201);
   assert.equal(h.sent.length, 2);
-  assert.equal(h.sent[1].body, h.sent[0].body);
+  assert.equal(h.sent[1].body, h.sent[0].body, "o reenvio confirmado manda o mesmo pedido");
+});
+
+test("M1: token de envio — obrigatório, do envio armado agora, de uso único e com prazo", async () => {
+  const h = harness();
+  await h.act({ action: "preparar", test: "t1" });
+  assert.equal((await h.act({ action: "enviar", test: "t1", token: "0123456789abcdef" })).status, 409, "sem armar");
+  const armed = await h.act({ action: "armar", test: "t1", resend: false });
+  const token = String(armed.body.token);
+  assert.match(token, /^[0-9a-f]{16}$/);
+  assert.equal((await h.act({ action: "enviar", test: "t1", token: "fedcba9876543210" })).status, 409, "token errado");
+  assert.equal((await h.act({ action: "enviar", test: "t5", token })).status, 409, "token de outro teste");
+  h.tick(LIMITS.armedTtlMs + 1_000);
+  assert.equal((await h.act({ action: "enviar", test: "t1", token })).status, 409, "armado há muito tempo: arma-se de novo, com confirmação");
+  assert.equal(h.sent.length, 0);
+  assert.equal((await h.act({ action: "armar", test: "t1", resend: false })).status, 409);
+  const ok = await sendLink(h, "t1", true);
+  assert.equal(ok.status, 201);
+  const reused = await h.act({ action: "enviar", test: "t1", token: String(h.state().slots.t1?.link?.armed?.token) });
+  assert.equal(reused.status, 409, "token usado não envia de novo");
+  assert.equal(h.sent.length, 1);
 });
 
 test("M1: recusa certa x inconclusiva; validade acabando; descarte explícito; limite de envios", async () => {
@@ -274,18 +323,19 @@ test("M1: recusa certa x inconclusiva; validade acabando; descarte explícito; l
   const h = harness({}, [{ status: 403, body: {} }, "network", "timeout", "timeout"]);
   await h.act({ action: "preparar", test: "t5" });
   h.tick();
-  assert.equal((await h.act({ action: "enviar", test: "t5", resend: false })).status, 502);
+  assert.equal((await sendLink(h, "t5")).status, 502);
+  assert.equal(sendStatus(h.state().slots.t5?.link), "RECUSADO");
   h.tick();
-  assert.equal((await h.act({ action: "enviar", test: "t5", resend: false })).status, 504, "depois de recusa certa, pode enviar de novo");
+  assert.equal((await sendLink(h, "t5")).status, 504, "depois de recusa certa, pode enviar de novo sem confirmação");
   h.tick(90_000);
-  assert.equal((await h.act({ action: "enviar", test: "t5", resend: true })).status, 409, "validade de 3 min acabando: não reenvia");
+  assert.equal((await sendLink(h, "t5", true)).status, 409, "validade de 3 min acabando: não reenvia");
   assert.equal(h.sent.length, 2);
   resetMemoryLimits();
   const roomy = harness({}, [{ status: 403, body: {} }, "network", "timeout", "timeout"]);
   await roomy.act({ action: "preparar", test: "t1" });
   for (const [resend, status] of [[false, 502], [false, 504], [true, 504], [true, 429]] as const) {
     roomy.tick();
-    assert.equal((await roomy.act({ action: "enviar", test: "t1", resend })).status, status);
+    assert.equal((await sendLink(roomy, "t1", resend)).status, status);
   }
   assert.equal(new Set(roomy.sent.map((item) => item.body)).size, 1, "todos os envios com os mesmos bytes");
   assert.equal((await roomy.act({ action: "descartar", test: "t1", confirmation: "descartar" })).status, 400);
@@ -297,7 +347,7 @@ test("M1: recusa certa x inconclusiva; validade acabando; descarte explícito; l
 
 // --- M2: concorrência ----------------------------------------------------------------------
 
-test("M2: duas instâncias a partir do mesmo estado preparam o mesmo pedido; na mesma instância a segunda é barrada", async () => {
+test("M2: duas instâncias preparam o mesmo pedido; o mesmo envio não sai duas vezes na mesma instância", async () => {
   const h = harness();
   await h.act({ action: "anotar", slot: "t1", verdict: "PENDENTE", note: "" });
   const snapshot = new Map(h.jar);
@@ -315,10 +365,18 @@ test("M2: duas instâncias a partir do mesmo estado preparam o mesmo pedido; na 
   resetMemoryLimits();
   const same = harness();
   await same.act({ action: "preparar", test: "t1" });
+  const armed = await same.act({ action: "armar", test: "t1", resend: false });
   same.tick();
-  const [x, y] = await Promise.all([handleAction({ action: "enviar", test: "t1", resend: false, nonce: nonce() }, same.deps, true), handleAction({ action: "enviar", test: "t1", resend: false, nonce: nonce() }, same.deps, true)]);
-  assert.deepEqual([x.status, y.status].sort(), [201, 429]);
+  const token = String(armed.body.token);
+  const [x, y] = await Promise.all([handleAction({ action: "enviar", test: "t1", token, nonce: nonce() }, same.deps, true), handleAction({ action: "enviar", test: "t1", token, nonce: nonce() }, same.deps, true)]);
+  assert.deepEqual([x.status, y.status].sort(), [201, 409]);
   assert.equal(same.sent.length, 1);
+  // Residual documentado: em OUTRA instância, o mesmo token ainda não usado no cookie passaria.
+  resetMemoryLimits();
+  same.tick();
+  const other = await handleAction({ action: "enviar", test: "t1", token, nonce: nonce() }, same.deps, true);
+  assert.equal(other.status, 201, "limite conhecido: sem armazenamento compartilhado, a outra instância não sabe do uso");
+  assert.equal(same.sent[1].body, same.sent[0].body);
 });
 
 // --- M3: estado perdido, corrompido ou parcial ----------------------------------------
@@ -341,7 +399,7 @@ test("M3: estado inicial, adulterado, de outra sessão, parcialmente perdido e v
     assert.equal(state.health, "INCONSISTENTE", name);
     assert.match(state.problems.join(" "), problem, name);
     const calls = h.sent.length;
-    for (const body of [{ action: "preparar", test: "t3", confirmation: "AUTORIZO" }, { action: "enviar", test: "t3", resend: true }, { action: "anotar", slot: "t1", verdict: "APROVADO", note: "" }]) {
+    for (const body of [{ action: "preparar", test: "t3", confirmation: "AUTORIZO" }, { action: "armar", test: "t3", resend: true }, { action: "anotar", slot: "t1", verdict: "APROVADO", note: "" }]) {
       assert.equal((await h.act(body)).status, 409, `${name}: ${body.action}`);
     }
     assert.equal(h.sent.length, calls, `${name}: nada sai para a rede`);
@@ -362,9 +420,11 @@ test("M4/M5: retorno processa, guarda só identificadores cifrados e redireciona
   const { env, h } = httpEnv();
   const prepared = await actionResponse(post({ action: "preparar", test: "t3", confirmation: "AUTORIZO", nonce: nonce() }), env);
   h.tick();
-  const sent = await actionResponse(post({ action: "enviar", test: "t3", resend: false, nonce: nonce() }, { origin: SITE }, cookieHeader(prepared)), env);
+  const armed = await actionResponse(post({ action: "armar", test: "t3", resend: false, nonce: nonce() }, { origin: SITE }, cookieHeader(prepared)), env);
+  const token = String((await armed.clone().json()).token);
+  const sent = await actionResponse(post({ action: "enviar", test: "t3", token, nonce: nonce() }, { origin: SITE }, cookieHeader(armed)), env);
   assert.equal(sent.status, 201);
-  const jar = new Map([...parseJar(cookieHeader(prepared)), ...parseJar(cookieHeader(sent))]);
+  const jar = new Map([...parseJar(cookieHeader(prepared)), ...parseJar(cookieHeader(armed)), ...parseJar(cookieHeader(sent))]);
   const cookie = [...jar].map(([name, value]) => `${name}=${value}`).join("; ");
   const nsu = unseal<{ link: { orderNsu: string } }>(jar.get(cookieName("t3")), KEY, cookieName("t3"), ADMIN.userId)?.link.orderNsu ?? "";
   h.tick();
@@ -388,7 +448,7 @@ test("M4: retorno de pedido cujo envio ficou sem resposta prova que o link exist
   const h = harness({}, ["processed-then-timeout"]);
   await h.act({ action: "preparar", test: "t4", confirmation: "AUTORIZO" });
   h.tick();
-  await h.act({ action: "enviar", test: "t4", resend: false });
+  await sendLink(h, "t4");
   const nsu = h.state().slots.t4?.link?.orderNsu ?? "";
   h.tick();
   assert.equal((await h.back(`teste=t4&order_nsu=${nsu}&slug=s1&transaction_nsu=tx-1`)).redirect, `${HOMOLOGATION_PATH}?retorno=t4`);
@@ -435,7 +495,7 @@ test("B4: respostas da InfinitePay entram só como dados conferidos; a chave nun
   await h.act({ action: "preparar", test: "t1" });
   for (let index = 0; index < 3; index += 1) {
     h.tick();
-    await h.act({ action: "enviar", test: "t1", resend: true });
+    await sendLink(h, "t1", true);
     assert.equal(h.state().slots.t1?.link?.attempts.at(-1)?.outcome, "INCONCLUSIVA");
   }
   assert.equal(h.state().slots.t1?.link?.attempts.at(-1)?.error, "RESPOSTA_ILEGIVEL");
@@ -464,7 +524,7 @@ test("limites: ação repetida não é processada duas vezes; teto de chamadas d
   const meta = unseal<Record<string, unknown>>(h.jar.get(cookieName("meta")), KEY, cookieName("meta"), ADMIN.userId)!;
   h.jar.set(cookieName("meta"), seal({ ...meta, calls: LIMITS.gatewayCallsPerSession }, KEY, cookieName("meta"), ADMIN.userId));
   h.tick();
-  const capped = await h.act({ action: "enviar", test: "t1", resend: false });
+  const capped = await sendLink(h, "t1");
   assert.deepEqual([capped.status, capped.body.message], [429, "Limite de chamadas desta sessão de homologação atingido."]);
   assert.equal(h.sent.length, 0);
 });
@@ -533,7 +593,12 @@ test("fronteiras: sem banco, sem reserva, checkout intocado; navegador só receb
   assert.match(panel, /^import type \{[^}]+\} from "@\/lib\/admin\/infinitepay-homologation";$/m);
   assert.doesNotMatch(panel, /INFINITEPAY_API_KEY|process\.env|infinitepay-homologation-(server|http)/);
   assert.match(panel, /rel="noopener noreferrer"/);
-  assert.match(panel, /locks\?: LockManager/);
+  assert.match(panel, /createTabSync\(\(\) => router\.refresh\(\)\)[\s\S]*return \(\) => \{ sync\.close\(\)/, "um canal por página, fechado ao sair");
+  assert.match(panel, /tabs\.current\?\.notify\(\)/);
+  assert.match(panel, /await runExclusive\(job,/);
+  assert.doesNotMatch(panel, /new BroadcastChannel|navigator\.locks|locks\.request/, "nada de canal ou trava criado por operação no painel");
+  assert.match(panel, /action: "armar"[\s\S]*action: "enviar", test, token/, "o painel sempre arma antes de enviar");
+  assert.doesNotMatch(panel, /action: "enviar", test, resend/);
   assert.match(panel, /Use uma aba só/);
   assert.match(panel, /Isto não prova pagamento/);
   const page = code("app/admin/homologacao-infinitepay/page.tsx");
@@ -542,4 +607,134 @@ test("fronteiras: sem banco, sem reserva, checkout intocado; navegador só receb
     assert.doesNotMatch(source(file), /homologacao|homologation/i, file);
   }
   assert.match(source(".env.example"), /^# INFINITEPAY_HOMOLOGATION_ENABLED=true$/m);
+});
+
+// --- Limite do corpo (correção 2) ------------------------------------------------------
+
+function streamed(chunks: Uint8Array[], headers: Record<string, string> = {}) {
+  let index = 0;
+  let pulled = 0;
+  const body = new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (index < chunks.length) { pulled += 1; controller.enqueue(chunks[index++]); } else controller.close();
+    },
+  });
+  const request = new Request(`${SITE}${HOMOLOGATION_PATH}/acao`, { method: "POST", headers: { "content-type": "application/json", origin: SITE, ...headers }, body, duplex: "half" } as RequestInit);
+  return { request, pulled: () => pulled };
+}
+const bytes = (text: string) => new TextEncoder().encode(text);
+
+test("corpo: o teto de 4 KB vale para o que chega, com ou sem Content-Length, inteiro ou em partes", async () => {
+  assert.equal(MAX_BODY_BYTES, 4_096);
+  const valid = { action: "anotar", slot: "t1", verdict: "APROVADO", note: "ok", nonce: nonce() };
+  // Corpo válido.
+  assert.deepEqual(await readLimitedJson(post(valid), MAX_BODY_BYTES), { tooLarge: false, value: valid });
+  // Acima do teto, com Content-Length verdadeiro.
+  const big = JSON.stringify({ ...valid, note: "x".repeat(5_000) });
+  assert.equal((await readLimitedJson(new Request(`${SITE}/x`, { method: "POST", body: big, headers: { "content-length": String(big.length) } }), MAX_BODY_BYTES)).tooLarge, true);
+  // Sem Content-Length (corpo em stream).
+  const noLength = streamed([bytes(big)]);
+  assert.equal(noLength.request.headers.get("content-length"), null);
+  assert.equal((await readLimitedJson(noLength.request, MAX_BODY_BYTES)).tooLarge, true);
+  // Content-Length mentiroso (declara pouco, manda muito).
+  const lying = streamed([bytes(big)], { "content-length": "10" });
+  assert.equal((await readLimitedJson(lying.request, MAX_BODY_BYTES)).tooLarge, true);
+  // Em partes: para de ler assim que passa do teto.
+  const pieces = Array.from({ length: 50 }, () => bytes("x".repeat(1_000)));
+  const chunked = streamed(pieces);
+  assert.equal((await readLimitedJson(chunked.request, MAX_BODY_BYTES)).tooLarge, true);
+  assert.ok(chunked.pulled() <= 6, `leu ${chunked.pulled()} de 50 partes`);
+  // Em partes e dentro do teto: aceito, montado na ordem.
+  const ok = JSON.stringify(valid);
+  const split = streamed([bytes(ok.slice(0, 10)), bytes(ok.slice(10, 40)), bytes(ok.slice(40))]);
+  assert.deepEqual(await readLimitedJson(split.request, MAX_BODY_BYTES), { tooLarge: false, value: valid });
+  // UTF-8 inválido ou JSON inválido: não é "grande demais", é recusado adiante.
+  assert.deepEqual(await readLimitedJson(streamed([new Uint8Array([0xff, 0xfe])]).request, MAX_BODY_BYTES), { tooLarge: false, value: null });
+});
+
+test("corpo: a rota responde 413 pelo tamanho real, mantendo a régua de acesso antes", async () => {
+  const { env, h } = httpEnv();
+  const big = JSON.stringify({ action: "anotar", slot: "t1", verdict: "APROVADO", note: "x".repeat(5_000), nonce: nonce() });
+  for (const request of [
+    streamed([bytes(big)]).request,
+    streamed([bytes(big)], { "content-length": "10" }).request,
+    streamed(Array.from({ length: 10 }, (_, index) => bytes(big.slice(index * 600, (index + 1) * 600)))).request,
+  ]) {
+    assert.equal((await actionResponse(request, env)).status, 413);
+  }
+  assert.equal(h.sent.length, 0);
+  assert.equal((await actionResponse(streamed([bytes(big)]).request, httpEnv({ role: "OPERATOR" }).env)).status, 403, "papel antes do corpo");
+  assert.equal((await actionResponse(streamed([bytes(big)]).request, httpEnv({ enabled: false }).env)).status, 404, "variável antes de tudo");
+  const cross = streamed([bytes(big)], { origin: "https://evil.example" }).request;
+  assert.equal((await actionResponse(cross, env)).status, 403, "origem antes do corpo");
+  const fine = await actionResponse(streamed([bytes(JSON.stringify({ action: "anotar", slot: "t1", verdict: "APROVADO", note: "ok", nonce: nonce() }))]).request, env);
+  assert.equal(fine.status, 200);
+});
+
+// --- Canal entre abas (correção 3) ---------------------------------------------------------
+
+function fakeChannels() {
+  const created: Array<ChannelLike & { listeners: number; closed: boolean; posted: number }> = [];
+  const factory = () => {
+    const listeners = new Set<() => void>();
+    const channel = {
+      listeners: 0, closed: false, posted: 0,
+      postMessage() { channel.posted += 1; },
+      close() { channel.closed = true; },
+      addEventListener(_type: "message", listener: () => void) { listeners.add(listener); channel.listeners = listeners.size; },
+      removeEventListener(_type: "message", listener: () => void) { listeners.delete(listener); channel.listeners = listeners.size; },
+      fire() { for (const listener of listeners) listener(); },
+    };
+    created.push(channel);
+    return channel;
+  };
+  return { created, factory };
+}
+
+test("abas: um canal por página, avisos sem criar canais novos, ouvinte removido e canal fechado ao sair", () => {
+  const { created, factory } = fakeChannels();
+  let changes = 0;
+  const sync = createTabSync(() => { changes += 1; }, factory);
+  for (let index = 0; index < 50; index += 1) sync.notify();
+  assert.equal(created.length, 1, "50 operações, um canal só");
+  assert.equal(created[0].posted, 50);
+  assert.equal(created[0].listeners, 1);
+  (created[0] as unknown as { fire(): void }).fire();
+  assert.equal(changes, 1, "aviso de outra aba atualiza a página");
+  sync.close();
+  sync.close();
+  assert.deepEqual([created[0].closed, created[0].listeners], [true, 0]);
+  sync.notify();
+  assert.equal(created[0].posted, 50, "fechado não avisa mais");
+  // Montar e desmontar várias vezes (navegação, modo estrito): nenhum canal fica aberto.
+  for (let index = 0; index < 5; index += 1) createTabSync(() => undefined, factory).close();
+  assert.ok(created.every((item) => item.closed && item.listeners === 0));
+  // Sem suporte no navegador: segue sem erro.
+  const none = createTabSync(() => undefined, () => null);
+  none.notify();
+  none.close();
+  const throwing = createTabSync(() => undefined, () => { throw new Error("sem suporte"); });
+  throwing.notify();
+  assert.equal(TAB_CHANNEL, "alma-azul-homologacao-4b");
+});
+
+test("abas: uma operação por vez com trava do navegador; sem trava, roda direto", async () => {
+  let held = false;
+  const order: string[] = [];
+  const locks = {
+    async request(_name: string, _options: { ifAvailable: boolean }, callback: (lock: unknown) => Promise<void>) {
+      if (held) return callback(null);
+      held = true;
+      try { return await callback({}); } finally { held = false; }
+    },
+  };
+  let release!: () => void;
+  const first = runExclusive(() => new Promise<void>((done) => { order.push("primeira"); release = done; }), () => order.push("ocupada-1"), locks);
+  await runExclusive(async () => { order.push("segunda"); }, () => order.push("ocupada-2"), locks);
+  release();
+  await first;
+  assert.deepEqual(order, ["primeira", "ocupada-2"]);
+  const direct: string[] = [];
+  await runExclusive(async () => { direct.push("rodou"); }, () => direct.push("ocupada"), null);
+  assert.deepEqual(direct, ["rodou"]);
 });

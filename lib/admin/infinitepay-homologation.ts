@@ -15,12 +15,17 @@
  *   derivada da API Key), presos ao usuário e à sessão de homologação, com
  *   caminho restrito à página e um vencimento único para todos.
  *
- * Envio em dois passos: `preparar` grava o pedido (identificador e validade) no
- * estado sem falar com ninguém; `enviar` manda exatamente esse pedido. Se o
- * resultado de um envio ficar desconhecido, a próxima tentativa só pode reenviar
- * o mesmo pedido, com confirmação explícita — nunca um identificador novo em
- * silêncio. A InfinitePay ainda não provou que devolve o mesmo link para o mesmo
- * pedido: é justamente o T2.
+ * Envio em três passos, nenhum automático:
+ * - `preparar` grava o pedido (identificador e validade) no estado, sem rede;
+ * - `armar` grava no estado, ANTES de qualquer chamada, que um envio vai começar,
+ *   com um token de uso único — sem rede;
+ * - `enviar` só aceita esse token e manda exatamente o pedido preparado.
+ * Assim o estado distingue "nunca enviado" (não armado) de "envio possivelmente
+ * iniciado sem resultado" (armado e sem resultado registrado), seja qual for a
+ * causa: resposta perdida, página recarregada, aba fechada, rede ou função
+ * interrompida. No segundo caso, armar de novo exige confirmação explícita, e o
+ * reenvio é sempre do mesmo pedido — nunca um identificador novo em silêncio.
+ * Bytes idênticos NÃO garantem idempotência na InfinitePay: é o que o T2 mede.
  */
 
 import { createCipheriv, createDecipheriv, createHash, hkdfSync, randomBytes } from "node:crypto";
@@ -64,8 +69,9 @@ export const LIMITS = {
   noteChars: 160,
   /** Margem mínima de validade para (re)enviar um pedido preparado. */
   minRemainingMs: 2 * 60_000,
-  /** Envio sem resultado registrado depois disto exige confirmação de reenvio. */
-  freshPreparationMs: 60_000,
+  /** Um envio armado precisa sair logo; depois disso, arma-se de novo (com confirmação). */
+  armedTtlMs: 2 * 60_000,
+  armsPerLink: 6,
 } as const;
 /** Teto de todos os cookies da homologação juntos (nomes + valores). */
 export const COOKIE_BUDGET = 7_000;
@@ -80,9 +86,25 @@ export const isOneOf = <T extends string>(list: readonly T[], value: unknown): v
 // --- Estado ------------------------------------------------------------------------
 
 export type Check = { at: number; mode: CheckMode; target: "t3" | "t4"; http: number; paid: boolean | null; amount: number | null; paidAmount: number | null; extra: string[]; error?: string };
-export type Attempt = { at: number; http: number; outcome: Outcome3; url?: string; fields?: string[]; error?: string; resend: boolean };
+export type Attempt = { at: number; http: number; outcome: Outcome3; url?: string; fields?: string[]; error?: string; resend: boolean; token: string };
 /** Pedido de link preparado: tudo o que define os bytes enviados. */
-export type Prepared = { orderNsu: string; validUntil: string; minutes: number; preparedAt: number; bodyHash: string; attempts: Attempt[]; returnSeen?: boolean };
+export type Prepared = {
+  orderNsu: string; validUntil: string; minutes: number; preparedAt: number; bodyHash: string; attempts: Attempt[]; returnSeen?: boolean;
+  /** Gravado antes do envio. Armado sem resultado = o envio pode ter começado. */
+  armed?: { token: string; at: number; resend: boolean };
+  arms?: number;
+};
+export type SendStatus = "NUNCA_ENVIADO" | "ENVIO_SEM_RESULTADO" | "COM_LINK" | "RECUSADO" | "INCONCLUSIVO";
+
+/** Situação do envio de um pedido, só a partir do estado gravado. */
+export function sendStatus(link: Prepared | undefined): SendStatus | null {
+  if (!link) return null;
+  if (link.attempts.some((item) => item.outcome === "SUCESSO")) return "COM_LINK";
+  if (link.armed && !link.attempts.some((item) => item.token === link.armed?.token)) return "ENVIO_SEM_RESULTADO";
+  const last = link.attempts.at(-1);
+  if (!last) return "NUNCA_ENVIADO";
+  return last.outcome === "DEFINITIVA" ? "RECUSADO" : "INCONCLUSIVO";
+}
 export type SlotState = {
   sid: string;
   verdict: Verdict;
@@ -290,10 +312,13 @@ function clearAll(): CookieWrite[] {
 // --- Limites ----------------------------------------------------------------------
 
 const memory = new Map<string, { last: number; calls: number; since: number }>();
+/** Tokens de envio já usados nesta instância: barra a repetição do mesmo envio armado. */
+const usedTokens = new Set<string>();
 
 /** Só para testes. */
 export function resetMemoryLimits() {
   memory.clear();
+  usedTokens.clear();
 }
 
 function rateLimited(deps: Deps, meta: Meta) {
@@ -420,7 +445,8 @@ function checkOf(reply: Reply, target: "t3" | "t4", mode: CheckMode, at: number)
 
 type Command =
   | { action: "preparar"; test: LinkTest; confirmation?: string }
-  | { action: "enviar"; test: LinkTest; resend: boolean }
+  | { action: "armar"; test: LinkTest; resend: boolean }
+  | { action: "enviar"; test: LinkTest; token: string }
   | { action: "descartar"; test: LinkTest; confirmation: string }
   | { action: "repetir" | "variar" }
   | { action: "consultar"; target: "t3" | "t4"; record: "t3" | "t4" | "t6" | "t7"; mode: CheckMode }
@@ -448,9 +474,12 @@ export function parseAction(input: unknown): { nonce: string; command: Command }
         return { nonce, command: { action: "preparar", test: value.test, confirmation: value.confirmation } };
       }
       return null;
-    case "enviar":
+    case "armar":
       return isOneOf(LINK_TESTS, value.test) && hasExactly(value, ["action", "nonce", "resend", "test"]) && typeof value.resend === "boolean"
-        ? { nonce, command: { action: "enviar", test: value.test, resend: value.resend } } : null;
+        ? { nonce, command: { action: "armar", test: value.test, resend: value.resend } } : null;
+    case "enviar":
+      return isOneOf(LINK_TESTS, value.test) && hasExactly(value, ["action", "nonce", "test", "token"]) && typeof value.token === "string" && /^[0-9a-f]{16}$/.test(value.token)
+        ? { nonce, command: { action: "enviar", test: value.test, token: value.token } } : null;
     case "descartar":
       return isOneOf(LINK_TESTS, value.test) && hasExactly(value, ["action", "confirmation", "nonce", "test"]) && shortText(value.confirmation)
         ? { nonce, command: { action: "descartar", test: value.test, confirmation: value.confirmation } } : null;
@@ -481,7 +510,7 @@ const NOT_SAVED = "O resultado não pôde ser registrado nesta página. Confira 
 const SEND_MESSAGES: Record<Outcome3, string> = {
   SUCESSO: "Link criado.",
   DEFINITIVA: "A InfinitePay recusou o pedido; nenhum link foi criado.",
-  INCONCLUSIVA: "Resultado desconhecido: um link pode ter sido criado. Não prepare outro; reenvie o mesmo pedido ou confira Suas vendas.",
+  INCONCLUSIVA: "Resultado desconhecido: um link pode ter sido criado. Não prepare outro; confira Suas vendas e, se for o caso, reenvie o mesmo pedido com confirmação.",
 };
 
 export async function handleAction(input: unknown, deps: Deps, sameOrigin: boolean): Promise<Outcome> {
@@ -508,9 +537,9 @@ export async function handleAction(input: unknown, deps: Deps, sameOrigin: boole
   const meta = state.meta ?? newMeta(deps);
   if (seenNonce(meta, parsed.nonce)) return fail(409, "Esta ação já foi processada.");
   const slotOf = (slot: Slot) => state.slots[slot] ?? emptySlot(meta.sid);
-  const save = (status: number, message: string, changed: Partial<Record<Slot, SlotState>>): Outcome => {
+  const save = (status: number, message: string, changed: Partial<Record<Slot, SlotState>>, extra: Record<string, unknown> = {}): Outcome => {
     const cookies = write(deps, meta, changed);
-    return cookies ? { status, body: { message }, cookies } : fail(507, NOT_SAVED);
+    return cookies ? { status, body: { message, ...extra }, cookies } : fail(507, NOT_SAVED);
   };
 
   if (command.action === "anotar") {
@@ -543,7 +572,7 @@ export async function handleAction(input: unknown, deps: Deps, sameOrigin: boole
     const slot = slotOf(command.test);
     if (!slot.link) return fail(409, "Não há pedido para descartar.");
     if (command.confirmation !== DISCARD_CONFIRMATION) return fail(400, `Para descartar, digite ${DISCARD_CONFIRMATION}.`);
-    if (slot.link.attempts.some((item) => item.outcome === "SUCESSO") || slot.link.returnSeen || slot.payment) {
+    if (sendStatus(slot.link) === "COM_LINK" || slot.link.returnSeen || slot.payment) {
       return fail(409, "Este pedido já tem link ou pagamento; não pode ser descartado.");
     }
     slot.discarded = [...(slot.discarded ?? []), slot.link.orderNsu].slice(-2);
@@ -552,30 +581,56 @@ export async function handleAction(input: unknown, deps: Deps, sameOrigin: boole
     return save(200, "Pedido descartado. Se algum envio dele teve resultado desconhecido, um link pode existir na InfinitePay até vencer.", { [command.test]: slot });
   }
 
-  const limited = rateLimited(deps, meta);
-  if (limited) {
-    const cookies = write(deps, meta, {});
-    return fail(429, limited, cookies ?? []);
-  }
-
-  if (command.action === "enviar") {
+  if (command.action === "armar") {
     const slot = slotOf(command.test);
     const link = slot.link;
     if (!link) return fail(409, "Prepare o pedido antes de enviar.");
-    if (link.attempts.some((item) => item.outcome === "SUCESSO")) return fail(409, "Este pedido já tem link. Use o que está na tela.");
-    if (link.attempts.length >= LIMITS.sendsPerLink) return fail(429, "Limite de envios deste pedido atingido. Confira Suas vendas e descarte.");
-    const unknownBefore = link.attempts.some((item) => item.outcome === "INCONCLUSIVA") || (link.attempts.length === 0 && now - link.preparedAt > LIMITS.freshPreparationMs);
-    if (unknownBefore && !command.resend) {
-      return fail(409, "O resultado de um envio anterior é desconhecido. Reenviar manda o mesmo pedido; a InfinitePay pode devolver o mesmo link ou criar outro.", [], { needsResend: true });
+    const status = sendStatus(link);
+    if (status === "COM_LINK") return fail(409, "Este pedido já tem link. Use o que está na tela.");
+    if (link.attempts.length >= LIMITS.sendsPerLink || (link.arms ?? 0) >= LIMITS.armsPerLink) return fail(429, "Limite de envios deste pedido atingido. Confira Suas vendas e descarte.");
+    // Conservador: armado sem resultado ou resultado desconhecido = o pedido pode já ter sido processado.
+    if ((status === "ENVIO_SEM_RESULTADO" || status === "INCONCLUSIVO") && !command.resend) {
+      return fail(409, "Um envio anterior deste pedido pode ter sido processado sem que o resultado chegasse. Reenviar manda o mesmo pedido; a InfinitePay pode devolver o mesmo link ou criar outro.", [], { needsResend: true });
     }
     if (Date.parse(link.validUntil) - now < LIMITS.minRemainingMs) return fail(409, "A validade deste pedido está acabando. Confira Suas vendas e descarte.");
     const body = buildLinkBody({ handle: config.handle, orderNsu: link.orderNsu, test: command.test, validUntil: link.validUntil });
     if (hash(body) !== link.bodyHash) return fail(409, "A configuração mudou desde a preparação; o pedido não seria idêntico. Descarte e prepare outro.");
+    const token = randomBytes(8).toString("hex");
+    link.armed = { token, at: now, resend: command.resend };
+    link.arms = (link.arms ?? 0) + 1;
+    deps.log(`[homologacao-4b] armar ${command.test}${command.resend ? " reenvio" : ""}`);
+    return save(200, "Envio armado.", { [command.test]: slot }, { token });
+  }
+
+  /** Limite de frequência: conferido logo antes de cada chamada à InfinitePay, depois das validações. */
+  const limitedOutcome = (): Outcome | null => {
+    const limited = rateLimited(deps, meta);
+    if (!limited) return null;
+    return fail(429, limited, write(deps, meta, {}) ?? []);
+  };
+
+  if (command.action === "enviar") {
+    const slot = slotOf(command.test);
+    const link = slot.link;
+    const armed = link?.armed;
+    // Só o token do envio armado agora, uma vez: sem token, sem envio.
+    if (!link || !armed || armed.token !== command.token) return fail(409, "Este envio não está armado. Recarregue a página.");
+    if (link.attempts.some((item) => item.token === command.token) || usedTokens.has(command.token)) {
+      return fail(409, "Este envio já foi feito. Recarregue a página: se não houver resultado, reenvie com confirmação.");
+    }
+    if (now - armed.at > LIMITS.armedTtlMs) return fail(409, "O envio armado expirou sem sair. Recarregue e confirme o reenvio.");
+    if (Date.parse(link.validUntil) - now < LIMITS.minRemainingMs) return fail(409, "A validade deste pedido está acabando. Confira Suas vendas e descarte.");
+    const body = buildLinkBody({ handle: config.handle, orderNsu: link.orderNsu, test: command.test, validUntil: link.validUntil });
+    if (hash(body) !== link.bodyHash) return fail(409, "A configuração mudou desde a preparação; o pedido não seria idêntico. Descarte e prepare outro.");
+    const limited = limitedOutcome();
+    if (limited) return limited;
+    usedTokens.add(command.token);
+    if (usedTokens.size > 500) usedTokens.delete(usedTokens.values().next().value as string);
     registerCall(deps, meta);
     const reply = await call(deps, "/links", body, config.key);
     const url = linkUrlOf(reply.json, config.key);
     const outcome = classify(reply, url);
-    link.attempts = [...link.attempts, { at: now, http: reply.http, outcome, resend: command.resend, ...(url ? { url } : {}), fields: fieldNames(reply.json), ...(reply.error ? { error: reply.error } : {}) }];
+    link.attempts = [...link.attempts, { at: now, http: reply.http, outcome, resend: armed.resend, token: command.token, ...(url ? { url } : {}), fields: fieldNames(reply.json), ...(reply.error ? { error: reply.error } : {}) }];
     deps.log(`[homologacao-4b] enviar ${command.test} http=${reply.http} ${outcome}${reply.error ? ` ${reply.error}` : ""}`);
     return save(outcome === "SUCESSO" ? 201 : outcome === "DEFINITIVA" ? 502 : 504, SEND_MESSAGES[outcome], { [command.test]: slot });
   }
@@ -587,6 +642,8 @@ export async function handleAction(input: unknown, deps: Deps, sameOrigin: boole
     const slotName: Slot = command.action === "repetir" ? "t2" : "t2b";
     const slot = slotOf(slotName);
     if ((slot.repeats?.length ?? 0) >= LIMITS.repeatsPerKind) return fail(429, "Limite de repetições atingido.");
+    const limited = limitedOutcome();
+    if (limited) return limited;
     const validUntil = command.action === "repetir" ? original.validUntil : formatValidUntil(new Date(Date.parse(original.validUntil) + 60_000));
     const body = buildLinkBody({ handle: config.handle, orderNsu: original.orderNsu, test: "t1", validUntil });
     registerCall(deps, meta);
@@ -601,6 +658,8 @@ export async function handleAction(input: unknown, deps: Deps, sameOrigin: boole
   if (command.action !== "consultar") return fail(400, "Solicitação inválida.");
   const owner = state.slots[command.target];
   if (!owner?.payment || !owner.link) return fail(409, "Ainda não há retorno de pagamento registrado para este teste.");
+  const limited = limitedOutcome();
+  if (limited) return limited;
   const slot = command.record === command.target ? owner : slotOf(command.record);
   const body = JSON.stringify({ handle: config.handle, order_nsu: owner.link.orderNsu, transaction_nsu: owner.payment.transactionNsu, slug: command.mode === "CONTROLE" ? `${owner.payment.slug}x` : owner.payment.slug });
   registerCall(deps, meta);
@@ -656,6 +715,7 @@ export function summarize(state: HomologationState) {
     health: state.health,
     problems: state.problems,
     slots: Object.fromEntries(SLOTS.map((slot) => [slot, state.slots[slot] ?? emptySlot(state.meta?.sid ?? "")])) as Record<Slot, SlotState>,
+    sendStatus: Object.fromEntries(LINK_TESTS.map((test) => [test, sendStatus(state.slots[test]?.link)])) as Record<LinkTest, SendStatus | null>,
     calls: state.meta?.calls ?? 0,
     expiresAt: state.meta?.exp ?? null,
     limits: LIMITS,
