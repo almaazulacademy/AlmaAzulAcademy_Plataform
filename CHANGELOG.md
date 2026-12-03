@@ -1,10 +1,10 @@
 # Changelog
 
-## Pagamentos — homologação da InfinitePay pelo painel (fase 4B-2, temporária)
+## Pagamentos — fim da homologação da InfinitePay pelo painel (fase 4B-2)
 
-- **Desligada por padrão**: sem `INFINITEPAY_HOMOLOGATION_ENABLED=true`, página e rotas respondem 404. Ligada, só ADMIN, conferido em cada operação.
-- `/admin/homologacao-infinitepay` faz T1–T7 pelo navegador com a API Key só no servidor: links de R$ 1,00 com pagamento único e validade, repetição do T2/T2b, consultas e anotações. Sem banco, reserva, vaga, webhook ou dado de cliente; estado em cookies HttpOnly cifrados, restritos ao caminho da página (teto de 7 KB). Envio em três passos (preparar, armar, enviar): um envio armado sem resultado — resposta perdida, recarga, aba fechada, rede ou função interrompida — só sai de novo com confirmação e sempre o mesmo pedido. Corpo limitado a 4 KB pelos bytes recebidos. Nenhum botão paga; T3 e T4 exigem autorização explícita.
-- Checkout, webhook e provedor sem mudança. Detalhes e remoção em [docs/infinitepay-homologacao-admin.md](docs/infinitepay-homologacao-admin.md).
+- **Removida** a ferramenta temporária `/admin/homologacao-infinitepay`: página, rotas de ação e retorno, painel, módulos, cookies, canal entre abas, testes próprios e a variável `INFINITEPAY_HOMOLOGATION_ENABLED`. Ela foi desligada em Production em 03/12/2026 (~19:28) e já respondia 404.
+- **Nada muda** no checkout público, na integração com a InfinitePay, na idempotência, na reconciliação, no histórico de pagamentos, nos cupons ou no painel.
+- Os resultados de T1–T7 (03/12/2026) ficam registrados em [docs/infinitepay-homologacao-real.md](docs/infinitepay-homologacao-real.md#7-resultados-da-homologação-03122026), com os dois achados: Pix gerado antes do vencimento continua pagável por dias, e `payment_check` não mostra estorno.
 
 ## Pagamentos — roteiro da homologação real dos links protegidos (fase 4B-2)
 

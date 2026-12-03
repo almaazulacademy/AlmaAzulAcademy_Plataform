@@ -2,12 +2,12 @@
 
 [Link protegido (4B-1)](infinitepay-link-protegido.md) · [Arquitetura e decisões](infinitepay-links-unicos.md)
 
-> **Execução pelo navegador (preferida):** o dono da conta não usa Terminal. Os mesmos T1–T7 são feitos pela página temporária do painel, que usa a chave só no servidor: [infinitepay-homologacao-admin.md](infinitepay-homologacao-admin.md). Este roteiro e o script ficam como referência dos critérios.
+> **Execução real (03/12/2026):** os T1–T7 foram feitos pelo navegador, numa página temporária do painel que usava a chave só no servidor. A página foi desligada no mesmo dia e o código foi removido depois. Os resultados estão na [seção 7](#7-resultados-da-homologação-03122026). Este roteiro e o script `pnpm homologation:infinitepay` ficam como referência dos critérios e para uma nova rodada.
 
-**Estado (02/12/2026):**
-- Procedimento pronto, **nada executado**.
-- A chave não foi criada, `INFINITEPAY_LINK_OPTIONS` está ausente e nenhum pagamento de teste foi feito.
-- Cada etapa abaixo precisa de autorização própria.
+**Estado (03/12/2026):**
+- Homologação **concluída**: T1–T7 executados e aprovados conforme os critérios C1–C9; C10 registrado.
+- `INFINITEPAY_LINK_OPTIONS` continua **ausente**: a proteção dos links não foi ligada.
+- Os dois pagamentos de R$ 1,00 (T3 e T4) foram estornados pelo app da InfinitePay.
 
 A InfinitePay não tem sandbox: o que este roteiro faz com dinheiro está marcado com **💰**. O resto não cobra nada.
 
@@ -266,3 +266,27 @@ A proteção só é ligada se **todos** os obrigatórios passarem. Qualquer repr
 - Totais coerentes (0 inconsistências); 4 tentativas, todas sem proteção; nenhum alerta aberto; nenhum cupom.
 - Vercel sem variável nova: nenhuma `INFINITEPAY_LINK_OPTIONS` ou `INFINITEPAY_API_KEY`, e nenhuma `COUPONS_CHECKOUT_ENABLED`.
 - Nenhuma reserva depois do deploy das 13:26. `LINK_PROTECTION_OFF_OK` fica pendente da primeira venda.
+
+## 7. Resultados da homologação (03/12/2026)
+
+**Execução:** página temporária do painel, ligada em Production das 08:47 às ~19:28 de 03/12/2026, só para ADMIN. 16 chamadas à InfinitePay, dois Pix de R$ 1,00 pagos pelo dono da conta e estornados por ele no app. Nenhuma reserva, vaga, pagamento histórico ou webhook do site foi tocado: 0 webhooks órfãos, 0 aprovados sem vaga e 0 pré-reservas criadas durante os testes.
+
+| Teste | Resultado | Critério |
+| --- | --- | --- |
+| T1 | HTTP 200 com link, com `single_payment` e `valid_until` aceitos pela chave de Production | C1 ✅ |
+| T2 | Pedido idêntico repetido duas vezes → **o mesmo link** | C2 ✅ |
+| T2b | Mesmo `order_nsu` com validade 1 min maior → **link diferente**. A InfinitePay compara o pedido inteiro, não só o `order_nsu` | C2 ✅ (registrado) |
+| T3 | Pix de R$ 1,00 pago às 09:04; retorno ao site; `payment_check` → `paid=true`, `amount=100`, `paid_amount=100`. Link pago reaberto → tela genérica "Algo deu errado", sem Pix nem cartão | C3 ✅ C7 ✅ |
+| T4 | Link com validade até 09:20; Pix gerado ~09:15 mostrava validade **própria** até 06/12/2026 00:00 (~2,5 dias); o link já dava "Algo deu errado" às 09:21; o Pix pago ~09:22 foi **aceito** e `payment_check` → `paid=true` 100/100 | C5 ✅, caso (b) |
+| T5 | Link vencido → tela genérica "Algo deu errado", sem meio de pagamento. A mensagem não diz "expirado" | C4 ✅ |
+| T6 | Consulta com e sem chave → respostas iguais; slug trocado de propósito → `paid=null`, que o site trata como não pago | C6 ✅ |
+| T7 | Estornos do T3 e do T4 feitos no app (~09:27). `payment_check` continuou `paid=true` 100/100 logo depois e 10 min depois | C10 (informativo) |
+
+C8 (idempotência do site) segue provado pelo CI. C9: os registros e os logs (`[homologacao-4b]`) não continham a chave.
+
+### Achados que mudam a análise de risco
+
+1. **`valid_until` impede gerar cobrança nova, não pagar uma já gerada.** Um Pix gerado com o link válido continua pagável pelo prazo próprio do Pix (dias) e é reconhecido como pago. Com a proteção ligada, pagamento depois do vencimento da reserva **continua possível**: ele segue as regras de pagamento tardio do site (reconciliação, alerta de aprovado sem vaga).
+2. **`payment_check` não mostra estorno.** Depois de estornado, o pagamento continua `paid=true` com o mesmo valor. A consulta **não** prova que o dinheiro ficou: nenhuma automação pode tratar `paid=true` como "não estornado". Estornos precisam vir de outra fonte (evento `refunded` do webhook, se enviado, ou registro manual).
+3. **A tela de link pago e de link vencido é a mesma** ("Algo deu errado"), sem explicação ao cliente. O site deve dizer, na própria reserva, o que aconteceu e o que fazer.
+
