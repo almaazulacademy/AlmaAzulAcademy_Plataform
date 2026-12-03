@@ -103,6 +103,9 @@ export function decide(outcome: ConfirmationOutcome): "CONFIRMED" | "RELEASE" | 
   // "Não pago" sem certeza (INCONCLUSIVE) e falta de identificadores nunca liberam.
   if (outcome === "NOT_PAID") return "RELEASE";
   if (outcome === "NO_CAPACITY" || outcome === "AMOUNT_MISMATCH" || outcome === "SESSION_STARTED") return "INCIDENT";
+  // Estorno registrado: a RPC já soltou a retenção e gravou o resultado. Fica como
+  // incidente só para não ser confundido com confirmação ou com incerteza.
+  if (outcome === "REFUNDED") return "INCIDENT";
   if (outcome === "CANCELLED" || outcome === "RESERVATION_NOT_FOUND") return "RELEASE";
   return "HOLD";
 }
@@ -245,7 +248,8 @@ async function reconcileOne(candidate: Candidate, ports: ConfirmationPorts) {
     await recordPaymentStep({
       requestId, source: SOURCE,
       step: outcome === "NO_CAPACITY" ? "PAYMENT_APPROVED_WITHOUT_CAPACITY"
-        : outcome === "SESSION_STARTED" ? "PAYMENT_AFTER_SESSION_START" : "RECONCILIATION_FAILED",
+        : outcome === "SESSION_STARTED" ? "PAYMENT_AFTER_SESSION_START"
+          : outcome === "REFUNDED" ? "PAYMENT_REFUNDED_NOT_CONFIRMED" : "RECONCILIATION_FAILED",
       outcome: "FAILED", orderId: candidate.reservation_id, errorCode: outcome, stage: "reconciliation",
     });
     return "INCIDENT";
