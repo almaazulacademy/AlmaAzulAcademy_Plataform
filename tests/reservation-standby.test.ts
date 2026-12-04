@@ -268,6 +268,9 @@ test("as duas migrations são idempotentes e não tocam nenhuma reserva existent
 
 test("as travas financeiras só acrescentam uma instrução a cada função; o resto é idêntico", async () => {
   const previous = await fullDatabase({ until: ENUM_MIGRATION });
+  // Compara com o banco logo depois desta etapa: 202612050001 reescreve
+  // confirm/reconcile de novo (pagamento depois do início) e tem o próprio teste.
+  const db = await fullDatabase({ until: STANDBY_MIGRATION });
   const source = async (database: typeof db, name: string) =>
     ((await database.query(`select prosrc from pg_proc where pronamespace = 'public'::regnamespace and proname = $1`, [name])).rows as Row[])
       .map((row) => row.prosrc as string);
@@ -1617,10 +1620,14 @@ test("postcheck: aprovado logo após as migrations e sensível a Stand-by em uso
   assert.equal(clean.at(-1)?.check_name, "STANDBY_POSTCHECK_OK");
 
   // No banco dos testes o Stand-by já foi usado: só as linhas de "ainda sem uso" acusam.
-  // Com todas as migrations, a régua reescrita pelos cupons também aparece — e só ela.
+  // Com todas as migrations, aparecem as funções reescritas depois — e só elas: a
+  // régua dos cupons e as três que 202612050001 (pagamento depois do início) refaz.
   const used = await diagnostic(db, "diagnostics/reservation_standby_postcheck.sql");
   assert.deepEqual(used.filter((row) => row.status !== "OK").map((row) => row.check_name).sort(), [...AFTER_USE, "FUNCOES_COM_A_DEFINICAO_DO_REPOSITORIO"].sort());
-  assert.equal(used.find((row) => row.check_name === "FUNCOES_COM_A_DEFINICAO_DO_REPOSITORIO")?.result, "reservation_standby_target_rejection=DIFERENTE");
+  assert.equal(
+    used.find((row) => row.check_name === "FUNCOES_COM_A_DEFINICAO_DO_REPOSITORIO")?.result,
+    "confirm_reservation_payment=DIFERENTE, payment_review_counters=DIFERENTE, reconcile_reservation_payment=DIFERENTE, reservation_standby_target_rejection=DIFERENTE",
+  );
 
   // Definição mexida à mão e função exposta: os dois precisam aparecer.
   await fresh.exec(`

@@ -42,6 +42,9 @@ export default async function PaymentReturnPage({ searchParams }: { searchParams
   // anunciar. A página não pode dizer "estamos validando" nem mostrar a data
   // antiga como se a vaga continuasse garantida.
   let awaitingReschedule = false;
+  // Pagamento identificado com a turma já iniciada: não há confirmação nem vaga a
+  // anunciar, e "estamos validando" faria o cliente esperar por algo que não vem.
+  let sessionStarted = false;
 
   // Camada 2: redundância, nunca dependência. Os parâmetros da URL só apontam
   // qual pedido consultar — quem decide se está pago é o payment_check
@@ -64,6 +67,7 @@ export default async function PaymentReturnPage({ searchParams }: { searchParams
       });
       confirmed = confirmation.confirmed;
       awaitingReschedule = confirmation.outcome === "AWAITING_RESCHEDULE";
+      sessionStarted = confirmation.outcome === "SESSION_STARTED";
     } catch (error) {
       console.error("Falha no retorno do pagamento:", error instanceof Error ? error.message : "erro desconhecido");
     }
@@ -90,7 +94,7 @@ export default async function PaymentReturnPage({ searchParams }: { searchParams
       <div className="container py-16 sm:py-24">
         <div className="mx-auto max-w-2xl rounded-4xl bg-white p-8 text-center sm:p-14">
           {confirmed ? <CheckCircle2 className="mx-auto size-11 text-lake" aria-hidden="true" /> : <Clock3 className="mx-auto size-11 text-sand" aria-hidden="true" />}
-          <h1 className="mt-7 text-4xl font-medium tracking-[-0.05em] sm:text-5xl">{confirmed ? "Pagamento confirmado." : awaitingReschedule ? "Aguardando reagendamento." : "Estamos validando o pagamento."}</h1>
+          <h1 className="mt-7 text-4xl font-medium tracking-[-0.05em] sm:text-5xl">{confirmed ? "Pagamento confirmado." : awaitingReschedule ? "Aguardando reagendamento." : sessionStarted ? "Pagamento recebido." : "Estamos validando o pagamento."}</h1>
 
           {confirmed ? (
             <>
@@ -133,6 +137,10 @@ export default async function PaymentReturnPage({ searchParams }: { searchParams
           ) : awaitingReschedule ? (
             <p className="mx-auto mt-5 max-w-lg leading-7 text-ink/60">
               Seu pagamento está confirmado e sua reserva aguarda uma nova data. Fale com a nossa equipe para reagendar.
+            </p>
+          ) : sessionStarted ? (
+            <p className="mx-auto mt-5 max-w-lg leading-7 text-ink/60">
+              Recebemos o seu pagamento, mas a experiência já tinha começado e a reserva não pôde ser confirmada. Nossa equipe vai falar com você para remarcar ou devolver o valor.
             </p>
           ) : (
             <p className="mx-auto mt-5 max-w-lg leading-7 text-ink/60">

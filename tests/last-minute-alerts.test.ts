@@ -232,7 +232,10 @@ test("confirmação depois do início é uma exceção explícita; alerta normal
   const s=await f.makeSession(f.IMERSAO.id,{price:f.uniquePrice(),startsIn:"1 hour"});
   const pre=await f.call("public.create_pre_reservation($1::uuid,'Cliente Tardio','12345678901','61999999999','tardio@teste.local',1,'',gen_random_uuid())",[s]);
   await f.rows("update public.sessions set starts_at=now()-interval '1 minute' where id=$1::uuid",[s]);
-  await f.call("public.confirm_reservation_payment($1::uuid,'INFINITEPAY','paid-late',$2,'','{}'::jsonb)",[pre.reservationId,pre.totalCents]);
+  // Desde 202612050001 a confirmação automática recusa depois do início; a exceção
+  // explícita passa a ser a confirmação manual pelo painel, que segue gerando o alerta.
+  assert.equal(await f.call("public.confirm_reservation_payment($1::uuid,'INFINITEPAY','paid-late',$2,'','{}'::jsonb)",[pre.reservationId,pre.totalCents]),false);
+  await f.call("public.admin_confirm_reservation($1::uuid,$2::uuid,'pago no píer, conferido no app')",[ADMIN,pre.reservationId]);
   const r=runtime(); await processLastMinuteAlerts(r);
   assert.match(r.provider.delivered[0].text,/Confirmação após o início/);
   const normal=await booking();

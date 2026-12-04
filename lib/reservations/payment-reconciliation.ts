@@ -102,7 +102,7 @@ export function decide(outcome: ConfirmationOutcome): "CONFIRMED" | "RELEASE" | 
   if (outcome === "AWAITING_RESCHEDULE") return "CONFIRMED";
   // "Não pago" sem certeza (INCONCLUSIVE) e falta de identificadores nunca liberam.
   if (outcome === "NOT_PAID") return "RELEASE";
-  if (outcome === "NO_CAPACITY" || outcome === "AMOUNT_MISMATCH") return "INCIDENT";
+  if (outcome === "NO_CAPACITY" || outcome === "AMOUNT_MISMATCH" || outcome === "SESSION_STARTED") return "INCIDENT";
   if (outcome === "CANCELLED" || outcome === "RESERVATION_NOT_FOUND") return "RELEASE";
   return "HOLD";
 }
@@ -235,7 +235,7 @@ async function reconcileOne(candidate: Candidate, ports: ConfirmationPorts) {
   }
 
   if (decision === "INCIDENT") {
-    // NO_CAPACITY e AMOUNT_MISMATCH já gravaram evento próprio na RPC. Aqui só
+    // NO_CAPACITY, SESSION_STARTED e AMOUNT_MISMATCH já gravaram evento próprio na RPC. Aqui só
     // carimbamos o resultado para a revisão administrativa enxergar.
     try {
       await admin.rpc("record_reconciliation_result", { p_reservation_id: candidate.reservation_id, p_code: outcome });
@@ -244,7 +244,8 @@ async function reconcileOne(candidate: Candidate, ports: ConfirmationPorts) {
     }
     await recordPaymentStep({
       requestId, source: SOURCE,
-      step: outcome === "NO_CAPACITY" ? "PAYMENT_APPROVED_WITHOUT_CAPACITY" : "RECONCILIATION_FAILED",
+      step: outcome === "NO_CAPACITY" ? "PAYMENT_APPROVED_WITHOUT_CAPACITY"
+        : outcome === "SESSION_STARTED" ? "PAYMENT_AFTER_SESSION_START" : "RECONCILIATION_FAILED",
       outcome: "FAILED", orderId: candidate.reservation_id, errorCode: outcome, stage: "reconciliation",
     });
     return "INCIDENT";

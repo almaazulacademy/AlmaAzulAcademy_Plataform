@@ -153,6 +153,7 @@ function paymentReviewCounters(value: unknown): PaymentReviewCounters {
   return {
     needsReview: asNumber(row.needsReview),
     approvedNoCapacity: asNumber(row.approvedNoCapacity),
+    paidAfterSessionStart: asNumber(row.paidAfterSessionStart),
     onHold: asNumber(row.onHold),
     webhookFailures: asNumber(row.webhookFailures),
     orphanWebhooks: asNumber(row.orphanWebhooks),
@@ -160,6 +161,7 @@ function paymentReviewCounters(value: unknown): PaymentReviewCounters {
 }
 
 const REVIEW_REASONS = new Set([
+  "PAID_AFTER_SESSION_START",
   "APPROVED_NO_CAPACITY",
   "PAID_NOT_CONFIRMED",
   "AMOUNT_MISMATCH",

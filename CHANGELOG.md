@@ -1,5 +1,11 @@
 # Changelog
 
+## Pagamentos — nunca confirmar automaticamente depois do início da turma (Correção A)
+
+- **Migration `202612050001` (não aplicada):** webhook, retorno, "Verificar pagamento" e fila deixam de confirmar uma reserva quando a turma já começou. O pagamento fica registrado (`PAYMENT_AFTER_SESSION_START`, com a transação), a reserva não ocupa vaga, nenhum e-mail sai e "Pagamentos para revisar" mostra **"Pago depois do início da turma"** para remarcação ou estorno.
+- Antes, um Pix pago dias depois (o T4 provou que é possível) podia ser reconciliado como confirmado numa turma que já tinha acontecido.
+- Corte no horário de início (ajustável), comparação em timestamptz e trava na mesma ordem da reconciliação. Testes em PGlite e em Postgres real (concorrência). Confirmação manual, reservas confirmadas, canceladas e em Stand-by não mudam. Detalhes, preflight, postcheck, rollback e ordem de publicação em [docs/pagamento-apos-inicio-da-turma.md](docs/pagamento-apos-inicio-da-turma.md).
+
 ## Pagamentos — fim da homologação da InfinitePay pelo painel (fase 4B-2)
 
 - **Removida** a ferramenta temporária `/admin/homologacao-infinitepay`: página, rotas de ação e retorno, painel, módulos, cookies, canal entre abas, testes próprios e a variável `INFINITEPAY_HOMOLOGATION_ENABLED`. Ela foi desligada em Production em 03/12/2026 (~19:28) e já respondia 404.
