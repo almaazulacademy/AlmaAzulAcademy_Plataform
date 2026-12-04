@@ -4,6 +4,7 @@ import { after } from "next/server";
 import { AlertTriangle, ArrowLeft } from "lucide-react";
 
 import { ReservationActions } from "@/components/admin/reservation-actions";
+import { ReservationPaymentsPanel } from "@/components/admin/reservation-payments-panel";
 import { StatusBadge } from "@/components/admin/status-badge";
 import { buttonVariants } from "@/components/ui/button";
 import { requireAdmin } from "@/lib/admin/auth";
@@ -13,6 +14,7 @@ import { PRESENCE_LABELS, presenceState } from "@/lib/checkin/token";
 import { formatAdminDateTime, formatAdminPhone, formatCurrency, formatMaskedCpf } from "@/lib/admin/format";
 import { isStandbyAdminEnabled, standbyActorLabel, standbyEventLabel, standbyResolutionLabel } from "@/lib/admin/standby";
 import { getStandbyHistory } from "@/lib/admin/standby-data";
+import { getReservationPayments } from "@/lib/admin/refunds";
 import { isUuid } from "@/lib/admin/validation";
 import { getSheetSyncState, isSheetSyncEnabled } from "@/lib/integrations/google-sheets/service";
 import { getConfirmationEmailState, isConfirmationEmailEnabled } from "@/lib/reservations/confirmation-email-service";
@@ -28,6 +30,9 @@ export default async function AdminReservationDetailPage({ params }: { params: P
   if (!isUuid(reservationId)) notFound();
   const reservation = await getAdminReservation(context.profile.userId, reservationId);
   if (!reservation) notFound();
+  // Pagamentos e estornos registrados. null = leitura indisponível (ou migration
+  // ausente): o painel avisa, nunca mostra como "sem estornos".
+  const payments = await getReservationPayments(context.profile.userId, reservation.id).catch(() => null);
 
   // Estado da integração com a planilha. Puramente informativo: se a integração
   // estiver desligada ou o estado indisponível, o detalhe da reserva continua
@@ -268,6 +273,7 @@ export default async function AdminReservationDetailPage({ params }: { params: P
           <Link href={`/admin/presenca/${checkin.sessionId}`} className="mt-4 inline-flex text-sm font-semibold text-lake hover:underline">Abrir lista de presença da turma</Link>
         </section>
       ) : null}
+      <ReservationPaymentsPanel reservationId={reservation.id} data={payments} canRecord={context.profile.role === "ADMIN"} />
       <section className="mt-6 rounded-3xl border border-ink/10 bg-white p-6"><h2 className="text-sm font-semibold">Observações</h2><p className="mt-3 whitespace-pre-wrap text-sm leading-6 text-ink/60">{reservation.notes ?? "Nenhuma observação informada."}</p></section>
       <section className="mt-6 rounded-3xl border border-ink/10 bg-white p-6"><h2 className="text-sm font-semibold">Ações</h2><p className="mt-2 text-sm text-ink/50">A mensagem é apenas preparada; revise antes do envio.</p><div className="mt-5"><ReservationActions reservationId={reservation.id} status={reservation.status} fullName={reservation.fullName} phone={reservation.phone} email={reservation.email} publicCode={reservation.publicCode} checkoutUrl={reservation.checkoutUrl} showMessageButton showSheetSync={sheetEnabled} showEmailResend={emailEnabled} showQrResend={emailEnabled} standby={standbyEnabled ? {
         entry: reservation.status === "CONFIRMED" && reservation.paymentStatus === "PAID"

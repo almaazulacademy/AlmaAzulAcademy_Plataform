@@ -16,12 +16,14 @@ import {
 
 import { BaseComparison, BaseDashboardTabs } from "@/components/admin/base-dashboard";
 import { AdminPageHeader } from "@/components/admin/page-header";
+import { CashSummaryPanel } from "@/components/admin/cash-summary-panel";
 import { PaymentAlertsPanel } from "@/components/admin/payment-alerts-panel";
 import { PaymentReviewPanel } from "@/components/admin/payment-review-panel";
 import { AdminErrorState } from "@/components/admin/states";
 import { buttonVariants } from "@/components/ui/button";
 import { requireAdmin } from "@/lib/admin/auth";
 import { getAdminBaseDashboard, getAdminDashboard, getPaymentsNeedingReview, listPaymentAlerts, listAdminBases } from "@/lib/admin/data";
+import { getCashSummary } from "@/lib/admin/refunds";
 import type { PaymentReviewReport } from "@/lib/admin/types";
 import { formatAdminDateTime, formatCurrency } from "@/lib/admin/format";
 import { formatSessionDateTime } from "@/lib/sessions/date-time";
@@ -58,6 +60,7 @@ export default async function AdminDashboardPage() {
     // continua abrindo normalmente com a lista vazia.
     // Falha de leitura nunca pode parecer "sem alertas". Só a migration ausente esconde a área.
     const paymentAlerts = await listPaymentAlerts(context.profile.userId).catch(() => null);
+    const cashSummary = await getCashSummary(context.profile.userId).catch(() => null);
     const review: PaymentReviewReport = await getPaymentsNeedingReview(context.profile.userId).catch(() => ({
       items: [], orphanWebhooks: [], webhookFailures: 0, generatedAt: null,
     }));
@@ -76,6 +79,7 @@ export default async function AdminDashboardPage() {
         <BaseDashboardTabs bases={bases} current={null} />
 
         <PaymentAlertsPanel alerts={paymentAlerts ?? []} unavailable={paymentAlerts === null} canResolve={context.profile.role === "ADMIN"} />
+        <CashSummaryPanel summary={cashSummary} />
         <section className="mt-8 grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Indicadores do painel">
           <article className="rounded-3xl bg-ink p-6 text-white sm:col-span-2">
             <div className="flex items-start justify-between gap-4">

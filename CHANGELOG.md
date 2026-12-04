@@ -1,8 +1,15 @@
 # Changelog
 
+## Pagamentos — estornos auditáveis no painel (Correção B)
+
+- **Migration `202612060001` (não aplicada, depende da Correção A):** o admin principal registra estornos feitos no app da InfinitePay (valor, data, motivo, comprovante, transação), inclusive parciais, num histórico só de acréscimo com anulação auditada e sem duplicidade.
+- Uma transação com estorno registrado **nunca é confirmada automaticamente**, porque `paid=true` da InfinitePay não exclui estorno. O painel inicial ganha o **Caixa** (bruto, estornos, líquido e dinheiro sem destino).
+- Confirmação pelo painel não conta como dinheiro: na remarcação de um pagamento tardio, a transação real sustenta a reserva e entra uma vez só no bruto. Roteiro de implantação de A e B em [docs/implantacao-correcoes-a-b.md](docs/implantacao-correcoes-a-b.md).
+- O webhook `refunded` continua **desligado**: não tem assinatura nem consulta que o confirme. Detalhes, limites e publicação em [docs/estornos-auditaveis.md](docs/estornos-auditaveis.md).
+
 ## Pagamentos — nunca confirmar automaticamente depois do início da turma (Correção A)
 
-- **Migration `202612050001` (não aplicada):** webhook, retorno, "Verificar pagamento" e fila deixam de confirmar uma reserva quando a turma já começou. O pagamento fica registrado (`PAYMENT_AFTER_SESSION_START`, com a transação), a reserva não ocupa vaga, nenhum e-mail sai e "Pagamentos para revisar" mostra **"Pago depois do início da turma"** para remarcação ou estorno.
+- **Migration `202612050001`, aplicada em produção em 04/12/2026 (postcheck OK, #85 = `dfa5bb4`):** webhook, retorno, "Verificar pagamento" e fila deixam de confirmar uma reserva quando a turma já começou. O pagamento fica registrado (`PAYMENT_AFTER_SESSION_START`, com a transação), a reserva não ocupa vaga, nenhum e-mail sai e "Pagamentos para revisar" mostra **"Pago depois do início da turma"** para remarcação ou estorno.
 - Antes, um Pix pago dias depois (o T4 provou que é possível) podia ser reconciliado como confirmado numa turma que já tinha acontecido.
 - Corte no horário de início (ajustável), comparação em timestamptz e trava na mesma ordem da reconciliação. Testes em PGlite e em Postgres real (concorrência). Confirmação manual, reservas confirmadas, canceladas e em Stand-by não mudam. Detalhes, preflight, postcheck, rollback e ordem de publicação em [docs/pagamento-apos-inicio-da-turma.md](docs/pagamento-apos-inicio-da-turma.md).
 

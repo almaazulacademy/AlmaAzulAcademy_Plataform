@@ -70,6 +70,12 @@ export type ConfirmationOutcome =
    * e não envia e-mail: o pagamento fica registrado para remarcação ou estorno.
    */
   | "SESSION_STARTED"
+  /**
+   * A transação tem estorno registrado pelo administrador. O payment_check segue
+   * dizendo pago depois de um estorno, então só o registro interno sabe: nunca
+   * confirma. Resultado definitivo; a decisão já foi humana.
+   */
+  | "REFUNDED"
   /** A InfinitePay não reconhece o pagamento como pago. Estado legítimo (Pix aguardando). */
   | "NOT_PAID"
   /** O gateway não reconheceu o pagamento, o que não prova que ele não existe. */
@@ -258,6 +264,7 @@ const REFERENCE_VERDICTS: Partial<Record<ConfirmationOutcome, "APPROVED" | "INCO
   RECONCILED: "APPROVED",
   NO_CAPACITY: "APPROVED",
   SESSION_STARTED: "APPROVED",
+  REFUNDED: "APPROVED",
   AMOUNT_MISMATCH: "MISMATCH",
   INCONCLUSIVE: "INCONCLUSIVE",
   NOT_PAID: "INCONCLUSIVE",
@@ -510,6 +517,7 @@ async function verifyAndConfirm(
         : status === "AWAITING_RESCHEDULE" ? "AWAITING_RESCHEDULE"
         : status === "NO_CAPACITY" ? "NO_CAPACITY"
         : status === "SESSION_STARTED" ? "SESSION_STARTED"
+        : status === "REFUNDED" ? "REFUNDED"
           : status === "AMOUNT_MISMATCH" ? "AMOUNT_MISMATCH"
             : status === "CANCELLED" || status === "SESSION_CANCELLED" ? "CANCELLED"
               : status === "NOT_FOUND" ? "RESERVATION_NOT_FOUND"
@@ -539,6 +547,8 @@ async function verifyAndConfirm(
       ? "PAYMENT_APPROVED_WITHOUT_CAPACITY"
       : outcome === "SESSION_STARTED"
         ? "PAYMENT_AFTER_SESSION_START"
+        : outcome === "REFUNDED"
+          ? "PAYMENT_REFUNDED_NOT_CONFIRMED"
       : outcome === "RECONCILED" || outcome === "ALREADY_CONFIRMED"
         ? "RECONCILIATION_SUCCESS"
         : "RECONCILIATION_FAILED",
