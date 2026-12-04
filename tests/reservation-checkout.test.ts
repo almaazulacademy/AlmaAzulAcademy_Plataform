@@ -350,7 +350,7 @@ test("sem vaga: mesma recusa de antes, sem reserva nem chamada ao gateway", asyn
 
 test("reserva com cupom (fase 4) continua com o valor congelado ao retomar a chave", async () => {
   await h.fx.rows(`update public.coupon_settings set min_charge_cents = 100`);
-  await h.fx.call(`public.admin_create_coupon('c0000000-0000-4000-8000-000000000001'::uuid, 'RETOMA10', 10, null, null, null, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`);
+  await h.fx.call(`public.admin_create_coupon('c0000000-0000-4000-8000-000000000001'::uuid, 'RETOMA10', 10, 1, null, null, null, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`);
   const input = await h.request({ quantity: 1 });
   await h.fx.call(`public.create_pre_reservation_with_coupon($1::uuid, $2, $3, $4, $5, 1, '', $6::uuid, 'RETOMA10')`, [input.sessionId, input.fullName, input.cpf, input.phone, input.email, input.idempotencyKey]);
   assert.equal(ready(await run(input)).body.totalCents, 6_300);

@@ -2,13 +2,14 @@
 
 [README](../README.md) · [Pagamentos](payments.md) · [Banco](database.md) · [Stand-by](reservation-standby.md) · [Eventos especiais](special-events.md)
 
-**Estado (01/12/2026): migration da fase 2 APLICADA em produção em 13/11/2026** (arquivo do commit `b07e197`, `CUPONS_POSTCHECK_OK`, reservas, pagamentos e auditoria iguais antes e depois); fase 3 (painel) homologada em ambiente isolado, em PR draft. A fase 3 traz uma migration pequena, `202612010001_coupon_update_guard.sql`, **não aplicada**. `COUPONS_ADMIN_ENABLED` e `COUPONS_CHECKOUT_ENABLED` ausentes (desligadas) e `coupon_settings.min_charge_cents` nulo. O checkout público não chama nenhuma função de cupom.
+**Estado (04/12/2026):** migration da fase 2 aplicada em produção em 13/11/2026; fase 3 (painel) na `main`, com `202612010001_coupon_update_guard.sql` aplicada e `COUPONS_ADMIN_ENABLED=true` só em Production desde 01/12/2026. **Etapa 1 da retomada (mínimo de participantes, `202612070001_coupon_min_quantity.sql`): PR draft, migration não aplicada.** `COUPONS_CHECKOUT_ENABLED` ausente (desligada), `coupon_settings.min_charge_cents` nulo e nenhum cupom criado em produção. O checkout público não chama nenhuma função de cupom.
 
 | Fase | Conteúdo | Estado |
 | --- | --- | --- |
 | 1 | Diagnóstico e arquitetura | Aprovada em 02/11/2026 |
 | 2 | Banco, regras, concorrência, auditoria, diagnósticos e rollback | Na `main` desde 12/11/2026 (PR #63); migration aplicada em produção em 13/11/2026 |
-| 3 | Painel: Marketing → Cupons de desconto | Homologada em ambiente isolado, PR draft; `COUPONS_ADMIN_ENABLED` desligada e `202612010001_coupon_update_guard.sql` não aplicada |
+| 3 | Painel: Marketing → Cupons de desconto | Na `main`; guarda de edição aplicada e `COUPONS_ADMIN_ENABLED=true` em Production (01/12/2026) |
+| Etapa 1 | Mínimo de participantes por reserva (`202612070001`) | PR draft; migration não aplicada |
 | 4 e 5 | Checkout (campo, prévia, aplicação, remoção) e `POST /api/reservations` com cupom → InfinitePay | Pendente |
 | 5b | Relatórios (detalhe da reserva, lista, métricas) | Pendente |
 | 6 | Homologação e ativação | Pendente |
@@ -19,12 +20,13 @@
 - Um cupom por reserva; nenhum cupom criado nem aplicado automaticamente.
 - Arredondamento **por participante**, meio centavo para cima: `unitário final = unitário − floor((unitário × % + 50) / 100)`. O total é sempre `quantidade × unitário final` — o mesmo valor mostrado, cobrado e comparado na confirmação.
 - **1 uso = 1 reserva**, qualquer que seja o número de participantes.
+- **Mínimo de participantes por reserva** (decisão de 04/12/2026): de 1 a 20, padrão 1 (sem mínimo). Conta os participantes da mesma reserva, nunca compras somadas. Abaixo do mínimo o cupom não se aplica (`COUPON_MIN_QUANTITY`, com o número exigido); a partir dele o desconto vale para todos. Ex.: 10% a partir de 2 → 2 × R$ 70,00 = R$ 126,00. O banco confere na prévia e de novo na pré-reserva, sob a trava do cupom; o navegador não decide.
 - Validade pela **data da compra no horário de Brasília**, com início e término inclusivos e opcionais.
 - Código com 3 a 32 caracteres (A–Z, 0–9 e hífen), guardado em maiúsculas; o cliente pode digitar em minúsculas. Duplicado é recusado sem diferença de caixa.
 - Aplicabilidade: todas as experiências regulares, ou experiências selecionadas. **Evento especial só aceita cupom quando é selecionado.**
 - O uso fica **reservado** enquanto a pré-reserva vale (inclusive na janela de segurança do pagamento) e **contado para sempre** depois de pago, mesmo se a reserva for cancelada. Só o ADMIN libera, com justificativa, o uso de uma reserva paga e depois cancelada.
 - **ADMIN** cria, edita, ativa, desativa e libera; **OPERATOR** só consulta.
-- Depois do primeiro uso (qualquer um, mesmo expirado), código, percentual e aplicabilidade ficam travados. O limite nunca é reduzido abaixo dos usos que já contam; manter ou subir um limite que um pagamento tardio já ultrapassou é permitido, para o cupom continuar editável.
+- Depois do primeiro uso (qualquer um, mesmo expirado), código, percentual, mínimo de participantes e aplicabilidade ficam travados. O limite nunca é reduzido abaixo dos usos que já contam; manter ou subir um limite que um pagamento tardio já ultrapassou é permitido, para o cupom continuar editável.
 - Campo no checkout: sempre nas experiências regulares; em evento especial, só quando algum cupom ativo e não vencido o seleciona.
 
 ## Onde o desconto mora
@@ -66,14 +68,14 @@ Uma transação só:
 1. Repetição da mesma chave de idempotência → a reserva como foi gravada, com o cupom que ela tiver (ou nenhum). Nunca aplica desconto de novo.
 2. `coupon_settings.min_charge_cents` nulo → `COUPON_UNAVAILABLE`.
 3. Trava a linha do cupom (`FOR UPDATE`) e confere de novo a chave.
-4. Status, validade, aplicabilidade e limite → recusa com o símbolo.
+4. Status, validade, aplicabilidade e limite → recusa com o símbolo. Quantidade abaixo do mínimo de participantes → `COUPON_MIN_QUANTITY` (o `detail` traz `{"minQuantity": N}`), conferida de novo depois da pré-reserva com a quantidade gravada.
 5. `create_pre_reservation` de sempre (trava a sessão, confere vagas).
 6. Valor com desconto abaixo do mínimo → recusa.
 7. Grava o unitário com desconto e o uso.
 
 Qualquer recusa desfaz a pré-reserva inteira: nenhuma vaga nem uso fica preso, e a chave continua livre para o cliente seguir sem cupom. Ordem de travas: cupom → sessão; nenhum caminho trava sessão e depois cupom.
 
-Recusas: `COUPON_NOT_FOUND`, `COUPON_INACTIVE`, `COUPON_EXPIRED`, `COUPON_NOT_STARTED`, `COUPON_NOT_ELIGIBLE`, `COUPON_EXHAUSTED`, `COUPON_BELOW_MIN_CHARGE`, `COUPON_UNAVAILABLE`. Mensagens em `lib/coupons/rules.ts`.
+Recusas: `COUPON_NOT_FOUND`, `COUPON_INACTIVE`, `COUPON_EXPIRED`, `COUPON_NOT_STARTED`, `COUPON_NOT_ELIGIBLE`, `COUPON_EXHAUSTED`, `COUPON_MIN_QUANTITY`, `COUPON_BELOW_MIN_CHARGE`, `COUPON_UNAVAILABLE`. Mensagens em `lib/coupons/rules.ts`.
 
 ### Estados de um uso
 
@@ -125,9 +127,9 @@ Só existe com `COUPONS_ADMIN_ENABLED=true` (variável de servidor, valor exato 
 | Tela | O que faz |
 | --- | --- |
 | `/admin/marketing/cupons` | Tabela com código, desconto, utilizações, limite, validade, situação e o alerta "Limite excedido" (ao lado de qualquer situação). Filtro por situação — inclusive "Com limite excedido" — e busca por código |
-| `/admin/marketing/cupons/novo` | Código (maiúsculas automáticas), 1–99%, início e término opcionais, ilimitado ou quantidade máxima, todas as regulares ou experiências específicas (eventos especiais só quando marcados), status inicial e descrição interna. Só ADMIN |
+| `/admin/marketing/cupons/novo` | Código (maiúsculas automáticas), 1–99%, mínimo de participantes por reserva (1–20, padrão 1), início e término opcionais, ilimitado ou quantidade máxima, todas as regulares ou experiências específicas (eventos especiais só quando marcados), status inicial e descrição interna. Só ADMIN |
 | `/admin/marketing/cupons/[id]` | Dados, utilizações por estado, receita confirmada, descontos concedidos, valor aguardando pagamento (à parte, nunca como receita), histórico de utilizações em páginas de 20, com filtro por estado (os indicadores usam sempre todos os usos), e liberação manual com justificativa |
-| `/admin/marketing/cupons/[id]/editar` | Edição. Depois do 1º uso, código, percentual e experiências aparecem bloqueados com a explicação; datas, limite e descrição seguem editáveis. Só ADMIN |
+| `/admin/marketing/cupons/[id]/editar` | Edição. Depois do 1º uso, código, percentual, mínimo de participantes e experiências aparecem bloqueados com a explicação; datas, limite e descrição seguem editáveis. Só ADMIN |
 
 **Rotas** (todas `no-store`; ordem: origem → variável → sessão → papel ADMIN → id → corpo; o ator vem sempre da sessão):
 
@@ -164,7 +166,15 @@ O mínimo aceito pela InfinitePay **não está confirmado** e o código não pre
 
 **Fase 2: aplicada em 13/11/2026.** O roteiro abaixo fica como registro.
 
-**Função de edição da fase 3 (`202612010001_coupon_update_guard.sql`): não aplicada.** Precisa estar no banco antes de ligar `COUPONS_ADMIN_ENABLED`; sem ela, só a edição responde "Aplique a migration de cupons". Só cria uma função. `coupon_update_guard_preflight.sql` → migration em `begin;` + `set local lock_timeout = '5s';` … `commit;` → `coupon_update_guard_postcheck.sql`, com a mesma `ASSINATURA_DAS_OUTRAS_FUNCOES`. O PostgREST pode levar alguns segundos para enxergar a função; se não enxergar, `notify pgrst, 'reload schema';`. Rollback em `supabase/rollback/202612010001_coupon_update_guard.rollback.sql`, antes do da fase 2.
+**Mínimo de participantes (`202612070001_coupon_min_quantity.sql`): não aplicada.** Acrescenta `coupons.min_quantity` (padrão 1, restrição 1–20) e troca 7 funções: `preview_coupon`, `create_pre_reservation_with_coupon` e `admin_coupon_json` mantêm a assinatura; `coupon_admin_input_error`, `admin_create_coupon`, `admin_update_coupon` e `admin_update_coupon_if_unchanged` ganham `p_min_quantity` logo depois do percentual (as antigas são removidas, para nenhum caminho gravar cupom sem o mínimo). Não toca cupons, usos, reservas, pagamentos nem `begin_reservation_checkout`.
+
+1. `supabase/diagnostics/coupon_min_quantity_preflight.sql` → `COUPON_MIN_QUANTITY_PREFLIGHT_OK` OK. Guardar as impressões de cupons, usos e reservas e `ASSINATURA_DAS_OUTRAS_FUNCOES`.
+2. A migration em `begin;` + `set local lock_timeout = '5s';` … `commit;`.
+3. `supabase/diagnostics/coupon_min_quantity_postcheck.sql` → `COUPON_MIN_QUANTITY_POSTCHECK_OK` OK, com impressões e assinatura iguais às do preflight. Se o PostgREST não enxergar as funções novas, `notify pgrst, 'reload schema';`.
+4. **Merge logo em seguida.** Entre a migration e a publicação, o painel publicado chama as assinaturas antigas e só criar/editar cupom responde "Aplique a migration de cupons" (o mesmo vale ao contrário, código novo com banco antigo). Leitura, checkout e pagamentos não usam essas funções.
+5. Rollback: `supabase/rollback/202612070001_coupon_min_quantity.rollback.sql` devolve as 7 funções originais e mantém a coluna. **Recusa** se houver cupom ativo com mínimo maior que 1 (desativar antes). Ordem: este, depois o da guarda, depois o da fase 2.
+
+**Função de edição da fase 3 (`202612010001_coupon_update_guard.sql`): aplicada em 01/12/2026.** Precisa estar no banco antes de ligar `COUPONS_ADMIN_ENABLED`; sem ela, só a edição responde "Aplique a migration de cupons". Só cria uma função. `coupon_update_guard_preflight.sql` → migration em `begin;` + `set local lock_timeout = '5s';` … `commit;` → `coupon_update_guard_postcheck.sql`, com a mesma `ASSINATURA_DAS_OUTRAS_FUNCOES`. O PostgREST pode levar alguns segundos para enxergar a função; se não enxergar, `notify pgrst, 'reload schema';`. Rollback em `supabase/rollback/202612010001_coupon_update_guard.rollback.sql`, antes do da fase 2.
 
 Roteiro da fase 2:
 
@@ -196,4 +206,6 @@ Correção da revisão de 02/11/2026. Contar os usos sem trava não bastava: o u
 - `tests/discount-coupons.test.ts` (PGlite, todas as migrations): cálculo e arredondamento (banco e TypeScript iguais), cupom válido, vários participantes, cada recusa sem deixar reserva, validade em Brasília, reserva sem cupom, 100% recusado, mínimo nulo e abaixo do mínimo, código sem diferença de caixa, evento não elegível e selecionado, confirmação e webhook repetido, manipulação de valor, expiração e cancelamento sem pagamento, janela de segurança, pagamento tardio acima do limite, idempotência, troca de turma, Stand-by com e sem cupom, cancelamento depois do pagamento e liberação, permissões, travas de edição, limite abaixo do uso, valores preservados depois de alterar ou desativar, auditoria, migration aditiva e idempotente, preflight, postcheck, relatório e rollback.
 - `tests/discount-coupons.test.ts` também cobre o alerta de excesso: ativo (`EXHAUSTED`), inativo, expirado e agendado acima do limite; ausência de falso alerta no limite exato, com uso reservado, sem limite, com uso liberado e com pré-reserva expirada; e a mesma contagem no cupom, nos usos marcados e no relatório.
 - `tests/discount-coupons-concurrency.test.ts` (Postgres real, obrigatório no CI): 16 compras para 5 usos, último uso disputado (com confirmação e com desistência), a mesma tentativa em paralelo, cupom e vagas disputados juntos sem deadlock, e edição do limite durante uma compra.
+- `tests/discount-coupons-min-quantity.test.ts` (PGlite, todas as migrations): mínimo 1, 2 e 20; valores inválidos (0, 21, nulo, fração, texto) no TypeScript, na função e na restrição da coluna; quantidade abaixo, igual e acima do mínimo na prévia e na pré-reserva (recusa sem reserva nem uso); cálculo (2 × R$ 70,00 com 10% = R$ 126,00); idempotência; edição antes e depois do primeiro uso com auditoria antes/depois; formulário antigo sem o campo recusado; mínimo de cobrança e confirmação por valor exato preservados; migration duas vezes sem mudar cupons, usos e reservas; preflight, postcheck e rollback (recusa e volta às funções originais); permissões.
+- `tests/discount-coupons-concurrency.test.ts` também cobre o mínimo: subir o mínimo durante uma compra espera e é recusado (`COUPON_LOCKED_FIELDS`); compra que chega durante a edição espera e decide com o mínimo novo; 16 compras simultâneas, metade abaixo do mínimo.
 - `tests/discount-coupons-rollback-concurrency.test.ts` (Postgres real, obrigatório no CI, um banco por cenário): A) compra aberta com uso gravado → o rollback espera e recusa depois do commit; B) compra que desiste → o rollback segue; C) rollback com as travas → a compra espera e falha sem pré-reserva; D) uso confirmado → recusa com tudo preservado; E) transação que leu reservas e depois compra com cupom → sem deadlock.

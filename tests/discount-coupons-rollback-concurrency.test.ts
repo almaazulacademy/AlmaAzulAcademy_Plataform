@@ -55,7 +55,7 @@ if (!url) {
     const [A, B] = await Promise.all([database.connect(), database.connect()]);
     const fx = await rescheduleFixtures(async (sql, params = []) => (await setup.query(sql, params)).rows as Row[]);
     await setup.query(`update public.coupon_settings set min_charge_cents = 100`);
-    const coupon = await fx.call(`public.admin_create_coupon($1::uuid, 'ROLLBACK-DISPUTA', 10, null, null, 5, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`, [ADMIN]);
+    const coupon = await fx.call(`public.admin_create_coupon($1::uuid, 'ROLLBACK-DISPUTA', 10, 1, null, null, 5, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`, [ADMIN]);
     const sessionId = await fx.makeSession(fx.IMERSAO.id, { price: 7_000, capacity: 10 });
     return { database, setup, A, B, sessionId, code: coupon.code };
   }

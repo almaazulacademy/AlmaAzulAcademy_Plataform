@@ -113,6 +113,7 @@ function editBody(coupon: AdminCoupon, changes: Record<string, unknown> = {}) {
   return {
     code: coupon.code,
     percentOff: coupon.percentOff,
+    minQuantity: coupon.minQuantity,
     validFrom: coupon.validFrom,
     validUntil: coupon.validUntil,
     maxUses: coupon.maxUses,
@@ -230,7 +231,7 @@ test("filtros: situação, 'com limite excedido' independente da situação, e b
 });
 
 test("pedidos: edição exige a versão aberta; status e liberação validam o corpo", () => {
-  const ok = validateCouponUpdate({ code: " alma ", percentOff: 10, scope: "ALL_REGULAR", experienceIds: [], expectedUpdatedAt: "2026-11-12T10:00:00+00:00", status: "HACKED" });
+  const ok = validateCouponUpdate({ code: " alma ", percentOff: 10, minQuantity: 1, scope: "ALL_REGULAR", experienceIds: [], expectedUpdatedAt: "2026-11-12T10:00:00+00:00", status: "HACKED" });
   assert.equal(ok.success, true, "o status do corpo é ignorado na edição");
   if (ok.success) {
     assert.equal(ok.data.code, "ALMA");
@@ -349,7 +350,7 @@ test("datas: término antes do início e data inexistente são recusados; o banc
   const impossible = await handleCouponCreate(data, AS_ADMIN, body({ validFrom: "2026-02-30" }));
   assert.equal(impossible.status, 400);
   assert.ok((impossible.body.errors as Record<string, string>).validFrom);
-  await assert.rejects(data.create(ADMIN, { ...body({ validFrom: "2026-12-10", validUntil: "2026-12-01" }), status: "ACTIVE" } as never), /COUPON_INVALID_VALIDITY/);
+  await assert.rejects(data.create(ADMIN, { ...body({ validFrom: "2026-12-10", validUntil: "2026-12-01", minQuantity: 1 }), status: "ACTIVE" } as never), /COUPON_INVALID_VALIDITY/);
   // Mesmo dia de início e término é válido (inclusivo).
   const sameDay = await created({ validFrom: "2026-12-10", validUntil: "2026-12-10" });
   assert.equal(couponValidityLabel(sameDay.validFrom, sameDay.validUntil), "10/12/2026 a 10/12/2026");
@@ -427,7 +428,7 @@ test("edição depois do uso: código, percentual e aplicabilidade bloqueados co
   }
   // O banco recusa do mesmo jeito, se a rota fosse contornada.
   await assert.rejects(data.update(ADMIN, coupon.id, current.updatedAt, { ...editBody(current, { percentOff: 30 }) } as never), /COUPON_LOCKED_FIELDS/);
-  assert.equal((lockedFieldErrors(current, { code: current.code, percentOff: 30, scope: current.scope, experienceIds: [] }) as Record<string, string>).percentOff, "Percentual bloqueado depois da primeira utilização.");
+  assert.equal((lockedFieldErrors(current, { code: current.code, percentOff: 30, minQuantity: current.minQuantity, scope: current.scope, experienceIds: [] }) as Record<string, string>).percentOff, "Percentual bloqueado depois da primeira utilização.");
 
   // Limite abaixo das utilizações contadas: recusado.
   const below = await handleCouponUpdate(data, AS_ADMIN, coupon.id, editBody(current, { maxUses: 1 }));
@@ -462,7 +463,7 @@ test("edição concorrente: entre a conferência da rota e a gravação, o banco
 });
 
 test("função de edição: só a service role executa; versão nula ou velha não grava; sem 40001", async () => {
-  const signature = "public.admin_update_coupon_if_unchanged(uuid,uuid,timestamptz,text,integer,date,date,integer,text,uuid[],text)";
+  const signature = "public.admin_update_coupon_if_unchanged(uuid,uuid,timestamptz,text,integer,integer,date,date,integer,text,uuid[],text)";
   for (const [role, allowed] of [["anon", false], ["authenticated", false], ["service_role", true]] as const) {
     assert.equal((await one(`select has_function_privilege($1, $2::regprocedure, 'execute') as ok`, [role, signature])).ok, allowed, role);
   }
@@ -474,7 +475,8 @@ test("função de edição: só a service role executa; versão nula ou velha n�
 });
 
 test("diagnóstico e rollback da função de edição: preflight, postcheck e volta ao estado anterior", async () => {
-  const other = await fullDatabase();
+  // Diagnóstico histórico: o banco até a guarda, antes do mínimo de participantes (202612070001).
+  const other = await fullDatabase({ until: "202612010001_coupon_update_guard.sql" });
   const ROLLBACK = source("supabase/rollback/202612010001_coupon_update_guard.rollback.sql");
   const run = async (path: string) => new Map((await other.query<Row>(source(path))).rows.map((row) => [row.check_name, row]));
   const PRE = "supabase/diagnostics/coupon_update_guard_preflight.sql";
@@ -793,7 +795,8 @@ test("telas: liberação pede justificativa; formulário mostra campos bloqueado
   assert.match(release, /JSON\.stringify\(\{ reason, confirmed: true \}\)/);
   const form = code("components/admin/coupons/coupon-form.tsx");
   assert.match(form, /disabled=\{locked\}/);
-  assert.match(form, /Código, percentual e experiências elegíveis ficam bloqueados/);
+  assert.match(form, /Código, percentual, mínimo de participantes e experiências elegíveis ficam bloqueados/);
+  assert.match(form, /Mínimo de participantes por reserva/);
   assert.match(form, /toUpperCase\(\)/);
   assert.match(form, /expectedUpdatedAt: coupon\?\.updatedAt/);
   assert.match(form, /Eventos especiais só recebem o cupom quando marcados aqui/);
@@ -804,7 +807,8 @@ test("telas: liberação pede justificativa; formulário mostra campos bloqueado
 
 test("a fase 3 só cria a função de edição, não liga variável e não toca o checkout público", () => {
   const withCoupons = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((file) => file.endsWith(".sql") && /coupon/i.test(source(`supabase/migrations/${file}`)));
-  assert.deepEqual(withCoupons.sort(), ["202611020001_discount_coupons.sql", "202612010001_coupon_update_guard.sql"]);
+  // 202612070001 é a etapa do mínimo de participantes (tem os próprios testes em discount-coupons-min-quantity.test.ts).
+  assert.deepEqual(withCoupons.sort(), ["202611020001_discount_coupons.sql", "202612010001_coupon_update_guard.sql", "202612070001_coupon_min_quantity.sql"]);
   const guard = source("supabase/migrations/202612010001_coupon_update_guard.sql").replace(/--[^\n]*/g, "");
   assert.equal(guard.match(/\bcreate\b/gi)?.length, 1);
   assert.doesNotMatch(guard, /\b(alter|drop|insert|delete|truncate|trigger)\b|update public\./i);

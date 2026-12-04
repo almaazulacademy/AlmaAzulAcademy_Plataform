@@ -68,6 +68,7 @@ async function rejects(promise: Promise<unknown>, pattern: RegExp) {
 type CouponOptions = {
   code?: string;
   percent?: number;
+  minQuantity?: number;
   validFrom?: string | null;
   validUntil?: string | null;
   maxUses?: number | null;
@@ -81,11 +82,12 @@ type CouponOptions = {
 function createCoupon(options: CouponOptions = {}) {
   sequence += 1;
   return call(
-    `public.admin_create_coupon($1::uuid, $2, $3, $4::date, $5::date, $6, $7, $8::uuid[], $9, $10)`,
+    `public.admin_create_coupon($1::uuid, $2, $3, $4, $5::date, $6::date, $7, $8, $9::uuid[], $10, $11)`,
     [
       options.actor ?? ADMIN,
       options.code ?? `TESTE-${sequence}`,
       options.percent ?? 10,
+      options.minQuantity ?? 1,
       options.validFrom ?? null,
       options.validUntil ?? null,
       options.maxUses ?? null,
@@ -99,11 +101,12 @@ function createCoupon(options: CouponOptions = {}) {
 
 function updateCoupon(id: string, coupon: Row, changes: Partial<CouponOptions> = {}) {
   return call(
-    `public.admin_update_coupon($1::uuid, $2::uuid, $3, $4, $5::date, $6::date, $7, $8, $9::uuid[], $10)`,
+    `public.admin_update_coupon($1::uuid, $2::uuid, $3, $4, $5, $6::date, $7::date, $8, $9, $10::uuid[], $11)`,
     [
       changes.actor ?? ADMIN, id,
       changes.code ?? coupon.code,
       changes.percent ?? coupon.percentOff,
+      changes.minQuantity ?? coupon.minQuantity,
       "validFrom" in changes ? changes.validFrom : coupon.validFrom,
       "validUntil" in changes ? changes.validUntil : coupon.validUntil,
       "maxUses" in changes ? changes.maxUses : coupon.maxUses,
@@ -254,7 +257,7 @@ test("interruptores: os dois nascem desligados", () => {
 test("formulário do painel: regras por campo", () => {
   const ok = validateCouponAdminInput({ code: " capsula15 ", percentOff: 15, validFrom: "", validUntil: "2026-11-30", maxUses: 10, scope: "ALL_REGULAR", experienceIds: [], status: "ACTIVE", description: "  Campanha  " });
   assert.equal(ok.success, true);
-  if (ok.success) assert.deepEqual(ok.data, { code: "CAPSULA15", percentOff: 15, validFrom: null, validUntil: "2026-11-30", maxUses: 10, scope: "ALL_REGULAR", experienceIds: [], status: "ACTIVE", description: "Campanha" });
+  if (ok.success) assert.deepEqual(ok.data, { code: "CAPSULA15", percentOff: 15, minQuantity: 1, validFrom: null, validUntil: "2026-11-30", maxUses: 10, scope: "ALL_REGULAR", experienceIds: [], status: "ACTIVE", description: "Campanha" });
   const bad = validateCouponAdminInput({ code: "x", percentOff: 100, validFrom: "2026-12-01", validUntil: "2026-11-30", maxUses: 0, scope: "SELECTED", experienceIds: [], status: "ON" });
   assert.equal(bad.success, false);
   if (!bad.success) assert.deepEqual(Object.keys(bad.errors).sort(), ["code", "experienceIds", "maxUses", "percentOff", "status", "validUntil"]);
@@ -272,7 +275,7 @@ test("válido: 2 participantes a R$ 70,00 com 10% → R$ 126,00 na reserva e no 
   assert.equal(coupon.code, "ALMAAZUL10-A");
 
   const shown = await preview(session, 2, " almaazul10-a ");
-  assert.deepEqual(shown, { ok: true, code: "ALMAAZUL10-A", percentOff: 10, quantity: 2, originalUnitPriceCents: 7_000, unitPriceCents: 6_300, originalTotalCents: 14_000, discountCents: 1_400, totalCents: 12_600 });
+  assert.deepEqual(shown, { ok: true, code: "ALMAAZUL10-A", percentOff: 10, minQuantity: 1, quantity: 2, originalUnitPriceCents: 7_000, unitPriceCents: 6_300, originalTotalCents: 14_000, discountCents: 1_400, totalCents: 12_600 });
 
   const created = await bookWithCoupon(session, "almaazul10-a", 2);
   assert.equal(created.totalCents, 12_600);

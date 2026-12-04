@@ -7,7 +7,8 @@
  * sessão de verdade, e os testes provam que compras simultâneas nunca passam do
  * limite, que quem chega durante uma compra em curso espera e decide com os
  * usos já atualizados, que a mesma tentativa repetida em paralelo não aplica
- * desconto duas vezes e que a edição do limite no painel espera a compra.
+ * desconto duas vezes, que a edição do limite no painel espera a compra e que
+ * o mínimo de participantes é decidido sob a mesma trava.
  *
  * Precisa de `TEST_DATABASE_URL` apontando para um Postgres local e
  * descartável. No CI é o contêiner do próprio job, e ali estes testes são
@@ -51,7 +52,7 @@ if (!database) {
   async function coupon(maxUses: number | null) {
     sequence += 1;
     return call(
-      `public.admin_create_coupon($1::uuid, $2, 10, null, null, $3, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`,
+      `public.admin_create_coupon($1::uuid, $2, 10, 1, null, null, $3, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`,
       [ADMIN, `DISPUTA-${sequence}`, maxUses],
     );
   }
@@ -163,7 +164,7 @@ if (!database) {
     await bookOn(A, session, target.code);
 
     const lowering = B.query(
-      `select public.admin_update_coupon($1::uuid, $2::uuid, $3, 10, null, null, 1, 'ALL_REGULAR', '{}'::uuid[], null) as value`,
+      `select public.admin_update_coupon($1::uuid, $2::uuid, $3, 10, 1, null, null, 1, 'ALL_REGULAR', '{}'::uuid[], null) as value`,
       [ADMIN, target.id, target.code],
     ).then(() => "ok", (error: Error) => error.message);
     assert.equal(await stillWaiting(lowering), true, "a edição espera a trava do cupom");
@@ -173,9 +174,60 @@ if (!database) {
     assert.equal(await counted(target.id), 2);
   });
 
+  test("mínimo de participantes: subir o mínimo espera a compra em curso e é recusado porque ela trava o cupom", async () => {
+    const session = await makeSession(IMERSAO.id, { price: 7_000, capacity: 10 });
+    const target = await coupon(null);
+    await A.query("begin");
+    const buying = await bookOn(A, session, target.code, 2);
+    assert.equal(buying.ok, true);
+
+    const raising = B.query(
+      `select public.admin_update_coupon($1::uuid, $2::uuid, $3, 10, 3, null, null, null, 'ALL_REGULAR', '{}'::uuid[], null) as value`,
+      [ADMIN, target.id, target.code],
+    ).then(() => "ok", (error: Error) => error.message);
+    assert.equal(await stillWaiting(raising), true, "a edição espera a trava do cupom");
+    await A.query("commit");
+    assert.match(await raising, /COUPON_LOCKED_FIELDS/);
+    assert.equal(Number((await one(`select min_quantity from public.coupons where id = $1::uuid`, [target.id])).min_quantity), 1);
+    assert.equal(Number((await one(`select count(*) as n from public.admin_audit_log where entity_type = 'COUPON' and entity_id = $1::uuid and action = 'COUPON_UPDATED'`, [target.id])).n), 0);
+  });
+
+  test("mínimo de participantes: compra que chega durante a edição espera e decide com o mínimo novo", async () => {
+    const session = await makeSession(IMERSAO.id, { price: 7_000, capacity: 10 });
+    const target = await coupon(null);
+    await A.query("begin");
+    await A.query(
+      `select public.admin_update_coupon($1::uuid, $2::uuid, $3, 10, 3, null, null, null, 'ALL_REGULAR', '{}'::uuid[], null)`,
+      [ADMIN, target.id, target.code],
+    );
+    const small = bookOn(B, session, target.code, 2);
+    assert.equal(await stillWaiting(small), true, "a compra espera a trava do cupom");
+    await A.query("commit");
+    const refused = await small;
+    assert.equal(refused.ok, false);
+    assert.match((refused as { error: string }).error, /COUPON_MIN_QUANTITY/);
+    assert.equal(await reservationsIn(session), 0, "a recusa não deixou pré-reserva");
+    assert.equal(await counted(target.id), 0);
+    const enough = await bookOn(B, session, target.code, 3);
+    assert.deepEqual(enough.ok && enough.totalCents, 18_900);
+  });
+
+  test("mínimo de participantes: 16 compras ao mesmo tempo, metade abaixo do mínimo — só as de 2 entram, todas com desconto", async () => {
+    const session = await makeSession(IMERSAO.id, { price: 7_000, capacity: 40 });
+    const target = await coupon(null);
+    await setup.query(`select public.admin_update_coupon($1::uuid, $2::uuid, $3, 10, 2, null, null, null, 'ALL_REGULAR', '{}'::uuid[], null)`, [ADMIN, target.id, target.code]);
+    const outcomes = await Promise.all(pool.map((client, index) => bookOn(client, session, target.code, index % 2 === 0 ? 2 : 1)));
+    outcomes.forEach((item, index) => {
+      if (index % 2 === 0) assert.deepEqual(item.ok && item.totalCents, 12_600, JSON.stringify(item));
+      else assert.match((item as { error: string }).error, /COUPON_MIN_QUANTITY/);
+    });
+    assert.equal(await counted(target.id), 8);
+    assert.equal(await reservationsIn(session), 8);
+  });
+
   test("painel: duas edições da mesma versão — a segunda espera a trava e é recusada, sem apagar a primeira", async () => {
     const target = await coupon(null);
-    const update = `select public.admin_update_coupon_if_unchanged($1::uuid, $2::uuid, $3::timestamptz, $4, 10, null, null, $5::integer, 'ALL_REGULAR', '{}'::uuid[], $6)`;
+    const update = `select public.admin_update_coupon_if_unchanged($1::uuid, $2::uuid, $3::timestamptz, $4, 10, 1, null, null, $5::integer, 'ALL_REGULAR', '{}'::uuid[], $6)`;
     await A.query("begin");
     await A.query(update, [ADMIN, target.id, target.updatedAt, target.code, 3, "primeira"]);
     const second = B.query(update, [ADMIN, target.id, target.updatedAt, target.code, null, "segunda"]).then(() => "ok", (error: Error) => error.message);
@@ -189,7 +241,7 @@ if (!database) {
   test("painel: 16 edições simultâneas da mesma versão — exatamente uma grava e uma é auditada", async () => {
     const target = await coupon(null);
     const outcomes = await Promise.all(pool.map((client, index) => client.query(
-      `select public.admin_update_coupon_if_unchanged($1::uuid, $2::uuid, $3::timestamptz, $4, 10, null, null, $5::integer, 'ALL_REGULAR', '{}'::uuid[], null)`,
+      `select public.admin_update_coupon_if_unchanged($1::uuid, $2::uuid, $3::timestamptz, $4, 10, 1, null, null, $5::integer, 'ALL_REGULAR', '{}'::uuid[], null)`,
       [ADMIN, target.id, target.updatedAt, target.code, index + 1],
     ).then(() => "ok", (error: Error) => error.message)));
     assert.equal(outcomes.filter((item) => item === "ok").length, 1, JSON.stringify(outcomes));
