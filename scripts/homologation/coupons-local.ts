@@ -26,6 +26,8 @@ import { fullDatabase } from "../../tests/support/full-database.ts";
 import { rescheduleFixtures, type Row } from "../../tests/support/reschedule-email-fixtures.ts";
 
 const API_PORT = 54399;
+/** `--formulario-cupom`: liga COUPONS_CHECKOUT_ENABLED só neste processo e cria cupons fictícios. */
+const FORM_COUPONS = process.argv.includes("--formulario-cupom");
 const SITE_PORT = Number(process.env.HOMOLOGATION_PORT ?? 3217);
 const ANON_KEY = "homologacao-anon";
 const SERVICE_KEY = "homologacao-service";
@@ -61,6 +63,14 @@ async function buildDatabase() {
   );
   // Só neste banco: em produção o mínimo continua nulo até a InfinitePay confirmar.
   await db.exec(`update public.coupon_settings set min_charge_cents = 100`);
+  if (FORM_COUPONS) {
+    // Cupons fictícios, só neste banco em memória, para ver o campo do formulário.
+    await fx.call(`public.admin_create_coupon($1::uuid, 'ALMA10', 10, 1, null, null, null, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`, [ACCOUNTS[0].id]);
+    await fx.call(`public.admin_create_coupon($1::uuid, 'DUPLA20', 20, 2, null, null, null, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`, [ACCOUNTS[0].id]);
+    await fx.call(`public.admin_create_coupon($1::uuid, 'PAUSADO', 15, 1, null, null, null, 'ALL_REGULAR', '{}'::uuid[], 'INACTIVE', null)`, [ACCOUNTS[0].id]);
+    const formSession = await fx.makeSession(fx.IMERSAO.id, { price: 7_000, capacity: 12 });
+    console.log(`Formulário com cupom: http://localhost:${SITE_PORT}/reservar/${formSession}`);
+  }
   // O Supabase dá à service role leitura das tabelas; as de cupom seguem fechadas.
   await db.exec(`
     grant usage on schema public to anon, authenticated, service_role;
@@ -267,6 +277,7 @@ server.listen(API_PORT, "127.0.0.1", () => {
       SUPABASE_SERVICE_ROLE_KEY: SERVICE_KEY,
       NEXT_PUBLIC_SITE_URL: `http://localhost:${SITE_PORT}`,
       COUPONS_ADMIN_ENABLED: process.argv.includes("--painel-desligado") ? "false" : "true",
+      COUPONS_CHECKOUT_ENABLED: FORM_COUPONS ? "true" : "false",
     },
   });
   site.on("exit", (code) => process.exit(code ?? 0));

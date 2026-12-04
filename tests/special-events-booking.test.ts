@@ -282,11 +282,11 @@ test("página de reserva: formulário só com a venda aberta, local do evento e 
   assert.match(page, /Evento esgotado/);
   assert.match(page, /Voltar para o evento/);
   assert.match(page, /<BaseLocationCard location=\{event\.location\}/);
-  assert.match(page, /<ReservationForm session=\{session\} event=\{eventBookingContext\(event\)\} \/>/);
+  assert.match(page, /<ReservationForm session=\{session\} event=\{eventBookingContext\(event\)\} couponField=\{couponField\} \/>/);
   assert.match(page, /label="Seu ingresso"/);
   // O ramo regular continua igual.
   assert.match(page, /Voltar para as datas/);
-  assert.match(page, /<ReservationForm session=\{session\} waitlistEnabled=\{waitlistEnabled\} waitlistSignup=\{waitlistSignup\} \/>/);
+  assert.match(page, /<ReservationForm session=\{session\} waitlistEnabled=\{waitlistEnabled\} waitlistSignup=\{waitlistSignup\} couponField=\{couponField\} \/>/);
 });
 
 test("pré-reserva e retorno do pagamento: textos de ingresso e link para o evento", () => {
