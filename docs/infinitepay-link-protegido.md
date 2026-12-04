@@ -176,11 +176,29 @@ Remover `INFINITEPAY_LINK_OPTIONS` em Production (ou deixar diferente de `true`)
 
 `supabase/diagnostics/reservation_checkout_link_protection_first_sales.sql` (somente leitura, `desde` = 10:22:45) separa **link criado** (tentativa `COMPLETED`) de **pagamento confirmado** (evento de pagamento) e confere, por reserva: link protegido, validade = `created_at` + 120 min, valor do link = total do banco = quantidade × unitário, um link por reserva, confirmação única, nenhuma confirmação depois do início, referência da transação, alertas e concessões presas. Testado em produção: com `desde` em 03/12 ele acusa as 6 vendas de 03/12 como "sem proteção" (correto, anteriores à ativação); com `desde` = ativação, 0 reservas e 0 falhas.
 
+Conferência de 04/12/2026 às 12:58 (somente leitura): **3 vendas conferidas, 3 de 5**. A validação das primeiras vendas fica aberta até a 5ª.
+
 | Venda | Reserva | Link protegido | Pagamento |
 | --- | --- | --- | --- |
-| 1–5 | **pendente**: nenhuma reserva desde a ativação (até 10:30) | — | — |
+| 1 | `9BB6AC832A`, criada 12:00:51, 1 × R$ 70 | 1 link, pagamento único, vence 14:00:51 (120 min; diferença 0,0 s); link = banco = R$ 70 | webhook 12:31:47 → `PAYMENT_CONFIRMED` R$ 70 às 12:31:48; referência `APPROVED`, sem alerta |
+| 2 | `7E7E851923`, criada 12:05:15, 1 × R$ 70 | 1 link, vence 14:05:15 (diferença 0,6 s, truncada ao segundo); R$ 70 | webhook 12:07:22 → confirmado R$ 70 às 12:07:23; `APPROVED`, sem alerta |
+| 3 | `57B533C44E`, criada 12:05:27, 2 × R$ 70 | 1 link, vence 14:05:27 (diferença 0,6 s); R$ 140 | webhook 12:07:41 → confirmado R$ 140 às 12:07:42; `APPROVED`, sem alerta |
+| 4–5 | pendentes | — | — |
 
-Rodar a consulta depois de cada uma das 5 primeiras reservas e preencher a tabela. Na primeira, conferir também os logs (`checkout_link_protection_failed`).
+**Conferências da janela:**
+- 0 falhas de proteção ou autenticação nas tentativas das últimas 24 h e 0 links duplicados.
+- 0 confirmações duplicadas ou depois do início da turma, que é 05/12 às 15:00.
+- 0 alertas de pagamento abertos e 0 webhooks órfãos ou com falha.
+- Requisições: `POST /api/reservations` 201 ×3, webhook 200 ×3 e nenhum 5xx.
+- Cada venda gerou 1 alerta interno de última hora `PRIORITARIO`, enviado. É esperado: a turma começa em menos de 48 h.
+- Nenhuma ação no painel e nenhuma reserva antiga alterada.
+
+**Observações sem efeito financeiro:**
+- "Pagamentos para revisar" foi de 54 para 53 porque `628DCDF457` (04/11) saiu da janela móvel de 30 dias do contador. Não houve resolução.
+- `charged_cents` fica vazio nas referências criadas pelo webhook, como nas 9 anteriores: só a consulta `payment_check` o preenche.
+- A sincronização com a planilha da venda 1 recebeu HTTP 503 do Google (tentativa 1 de 5). O job fica pendente e é retomado na próxima confirmação bem-sucedida; a venda está correta no banco.
+
+Rodar a consulta depois da 4ª e da 5ª reserva e completar a tabela. Os logs de execução do plano Hobby guardam só cerca de 30 min: conferir logo depois da venda.
 
 ### Contingência
 
