@@ -42,7 +42,8 @@ with params as (
   from por_reserva where links > 1
   union all
   select 'VALIDADE_DIFERENTE_DE_120_MIN', count(*)::text, case when count(*) = 0 then 'OK' else 'FALHOU' end
-  from por_reserva where validade_dif_s > 1
+  -- O link vence em created_at + 120 min truncado ao segundo: a diferença correta fica em [0, 1).
+  from por_reserva where validade_dif_s >= 1
   union all
   select 'VALOR_DO_LINK_DIFERENTE_DO_BANCO', count(*)::text, case when count(*) = 0 then 'OK' else 'FALHOU' end
   from por_reserva where valor_igual is false or (links > 0 and quantity * unit_price_cents <> total_cents)
@@ -72,7 +73,7 @@ union all
 select 'DETALHE ' || public_code,
   situacao || ' criada=' || criada || ' total=' || total_cents || ' (' || quantity || 'x' || unit_price_cents || ')'
     || ' links=' || links || ' protegidos=' || links_protegidos
-    || ' validade_dif_s=' || coalesce(round(validade_dif_s::numeric, 1)::text, '-')
+    || ' validade_dif_s=' || coalesce(trunc(validade_dif_s::numeric, 1)::text, '-')
     || ' confirmacoes=' || confirmacoes || ' refs=' || referencias
     || coalesce(' falhas=' || falhas, '') || coalesce(' alertas=' || alertas, ''),
   'INFO'

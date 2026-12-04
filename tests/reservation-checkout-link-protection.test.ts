@@ -578,11 +578,21 @@ test("primeiras vendas: consulta somente leitura separa link criado de pagamento
   assert.equal(all.get("LINK_PROTECTION_FIRST_SALES_OK")?.status, "FALHOU");
   assert.equal(all.get("VALOR_DO_LINK_DIFERENTE_DO_BANCO")?.status, "OK");
   const details = [...all.values()].filter((item) => String(item.check_name).startsWith("DETALHE "));
-  assert.ok(details.some((item) => /links=1 protegidos=1 validade_dif_s=0\.\d /.test(String(item.result))), "há link protegido com validade exata");
-  // Só diverge a reserva cujo created_at o h.expire recuou 3 h depois do link: a consulta acusa (10800 s).
-  const shifted = details.filter((item) => !/validade_dif_s=(0\.\d|-) /.test(String(item.result)));
-  assert.ok(shifted.length > 0 && shifted.every((item) => /validade_dif_s=10(799|800)\.\d /.test(String(item.result))), JSON.stringify(shifted));
-  assert.equal(all.get("VALIDADE_DIFERENTE_DE_120_MIN")?.result, String(shifted.length));
+  assert.ok(details.some((item) => /links=1 protegidos=1 validade_dif_s=0\.\d /.test(String(item.result))), "exibição truncada: nunca 1.0 para link correto");
+  // Oráculo independente: diferença entre a validade gravada e created_at + 120 min, por reserva protegida.
+  // Truncada ao segundo, a correta fica em [0, 1); o h.expire recua created_at em 3 h e deve ser acusado.
+  const oracle = await h.fx.rows(`select r.public_code, max(abs(extract(epoch from a.link_valid_until) - extract(epoch from r.created_at + interval '120 minutes')))::float8 as dif
+    from public.reservation_checkout_attempts a join public.reservations r on r.id = a.reservation_id
+    where a.status = 'COMPLETED' and a.link_single_payment group by r.public_code`);
+  const divergent = oracle.filter((item) => Number(item.dif) >= 1);
+  assert.ok(oracle.some((item) => Number(item.dif) < 1), "há link protegido com validade exata");
+  assert.ok(divergent.length > 0, "a suíte tem reserva com created_at deslocado");
+  assert.equal(all.get("VALIDADE_DIFERENTE_DE_120_MIN")?.result, String(divergent.length));
   assert.equal(all.get("VALIDADE_DIFERENTE_DE_120_MIN")?.status, "FALHOU");
+  for (const item of oracle) {
+    const shown = String(details.find((row) => row.check_name === `DETALHE ${item.public_code}`)?.result);
+    const value = Number(/validade_dif_s=(\d+\.\d) /.exec(shown)?.[1]);
+    assert.ok(value <= Number(item.dif) + 1e-6 && Number(item.dif) - value < 0.1 + 1e-6, JSON.stringify([item, shown]));
+  }
   assert.ok(details.every((item) => !/@|https?:/.test(String(item.result))), "sem e-mail nem link no resultado");
 });
