@@ -23,8 +23,18 @@
  * devolve o horário a enviar. Qualquer falha da proteção é certa e nunca vira um
  * link sem proteção: sem o banco, sem a chave, chave recusada (401/403) ou
  * opção recusada, o cliente recebe um erro controlado e não paga nada.
+ *
+ * ## Cupom (Etapa 2, `couponCode`)
+ *
+ * Com código, a reserva nasce por `begin_reservation_checkout_with_coupon`, na
+ * mesma trava da chave. O banco valida o cupom e grava o unitário com desconto;
+ * o link sai com `reservations.total_cents`, como sempre. Nenhum valor vem do
+ * navegador. Recusa do cupom → `COUPON_REJECTED` (422), sem reserva, vaga nem
+ * uso. Sem a função no banco, o pedido com cupom é recusado: nunca cai no fluxo
+ * anterior, que cobraria o preço cheio.
  */
 
+import { couponRejection, couponRejectionMessage, type CouponRejection } from "../coupons/rules.ts";
 import { startCheckoutLegacy } from "./checkout-legacy.ts";
 
 export type ReservationRequest = {
@@ -36,9 +46,23 @@ export type ReservationRequest = {
   quantity: number;
   notes?: string;
   idempotencyKey: string;
+  /** Só o servidor preenche, e só com `COUPONS_CHECKOUT_ENABLED=true`. Ausente: checkout sem cupom, igual ao de antes. */
+  couponCode?: string | null;
 };
 
-type RpcResult = { data: unknown; error: { message: string; code?: string } | null };
+/** O desconto gravado na reserva (o que o banco devolve; nunca calculado aqui). */
+export type CheckoutCoupon = {
+  code: string;
+  percentOff: number;
+  quantity: number;
+  originalUnitPriceCents: number;
+  unitPriceCents: number;
+  originalTotalCents: number;
+  discountCents: number;
+  totalCents: number;
+};
+
+type RpcResult = { data: unknown; error: { message: string; code?: string; details?: unknown } | null };
 
 export type CheckoutOrder = { reservationId: string; quantity: number; totalCents: number; experienceTitle: string };
 
@@ -60,9 +84,9 @@ export type CheckoutPorts = {
 export type CheckoutRetry = "SAME_KEY" | "NEW_KEY";
 
 export type CheckoutOutcome =
-  | { kind: "READY"; status: 200 | 201; body: { reservationId: string; publicCode: string; expiresAt: string; quantity: number; totalCents: number; experienceTitle: string; checkoutUrl: string } }
+  | { kind: "READY"; status: 200 | 201; body: { reservationId: string; publicCode: string; expiresAt: string; quantity: number; totalCents: number; experienceTitle: string; checkoutUrl: string; coupon?: CheckoutCoupon } }
   | { kind: "CREATION_ERROR"; message: string }
-  | { kind: "REFUSED"; status: number; message: string; code?: string; retry?: CheckoutRetry };
+  | { kind: "REFUSED"; status: number; message: string; code?: string; retry?: CheckoutRetry; couponReason?: CouponRejection; minQuantity?: number };
 
 /** Quanto um segundo envio espera o primeiro terminar, sem segurar conexão do banco. */
 export const IN_PROGRESS_WAIT_MS = 700;
@@ -104,6 +128,49 @@ function orderFields(begun: Begun) {
   };
 }
 
+/** O resumo do desconto, só quando a reserva tem cupom: sem cupom, a resposta é a de antes. */
+function couponFields(begun: Begun): { coupon?: CheckoutCoupon } {
+  const value = begun.coupon;
+  if (!value || typeof value !== "object") return {};
+  const row = value as Record<string, unknown>;
+  return {
+    coupon: {
+      code: String(row.code ?? ""),
+      percentOff: Number(row.percentOff),
+      quantity: Number(row.quantity),
+      originalUnitPriceCents: Number(row.originalUnitPriceCents),
+      unitPriceCents: Number(row.unitPriceCents),
+      originalTotalCents: Number(row.originalTotalCents),
+      discountCents: Number(row.discountCents),
+      totalCents: Number(row.totalCents),
+    },
+  };
+}
+
+/** `detail` da recusa por mínimo de participantes: `{"minQuantity": N}`. */
+function minQuantityFrom(error: { details?: unknown }) {
+  try {
+    const value = typeof error.details === "string" ? JSON.parse(error.details).minQuantity : undefined;
+    return Number.isInteger(value) ? value as number : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Recusa do cupom pelo banco: nada foi criado, e a mesma chave segue utilizável sem cupom. */
+function couponRefusal(reason: CouponRejection, minQuantity?: number): CheckoutOutcome {
+  return {
+    kind: "REFUSED", status: 422, code: "COUPON_REJECTED", couponReason: reason,
+    message: couponRejectionMessage(reason, minQuantity),
+    ...(minQuantity !== undefined ? { minQuantity } : {}),
+  };
+}
+
+const COUPON_CHECKOUT_UNAVAILABLE: CheckoutOutcome = {
+  kind: "REFUSED", status: 503, code: "COUPON_CHECKOUT_UNAVAILABLE", retry: "SAME_KEY",
+  message: "Não foi possível aplicar o cupom agora. Nenhuma cobrança foi feita e nenhuma vaga ficou bloqueada. Tente novamente em alguns minutos.",
+};
+
 function uncertain(): CheckoutOutcome {
   return {
     kind: "REFUSED", status: 503, code: "CHECKOUT_UNCERTAIN", retry: "SAME_KEY",
@@ -117,6 +184,12 @@ function uncertain(): CheckoutOutcome {
  */
 function isBeforeMigration(error: { message: string; code?: string }) {
   return error.code === "PGRST202" && error.message.includes("begin_reservation_checkout");
+}
+
+/** Só espaços conta como sem cupom; o resto vai ao banco, que decide. */
+function requestedCoupon(input: ReservationRequest) {
+  const code = typeof input.couponCode === "string" ? input.couponCode.trim() : "";
+  return code || null;
 }
 
 /** Falha de que se tem certeza: nada chegou a ser pedido à InfinitePay. */
@@ -142,7 +215,8 @@ async function attempt(call: () => PromiseLike<RpcResult>): Promise<RpcResult> {
 
 export async function startReservationCheckout(input: ReservationRequest, ports: CheckoutPorts): Promise<CheckoutOutcome> {
   const wait = ports.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
-  const beginArgs = {
+  const couponCode = requestedCoupon(input);
+  const beginArgs: Record<string, unknown> = {
     p_session_id: input.sessionId,
     p_full_name: input.fullName,
     p_cpf: input.cpf,
@@ -152,11 +226,20 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
     p_notes: input.notes ?? "",
     p_idempotency_key: input.idempotencyKey,
   };
+  // Sem cupom, a chamada é exatamente a de antes (mesma função, mesmos argumentos).
+  const beginFunction = couponCode ? "begin_reservation_checkout_with_coupon" : "begin_reservation_checkout";
+  if (couponCode) beginArgs.p_coupon_code = couponCode;
 
   let begun: Begun | null = null;
   for (let waits = 0; ; waits += 1) {
-    const result = await ports.rpc("begin_reservation_checkout", beginArgs);
+    const result = await ports.rpc(beginFunction, beginArgs);
     if (result.error) {
+      if (couponCode) {
+        // Antes da migration, ou qualquer falha: com cupom, nunca o fluxo anterior.
+        if (isBeforeMigration(result.error)) return COUPON_CHECKOUT_UNAVAILABLE;
+        const reason = couponRejection(result.error.message);
+        if (reason) return reason === "COUPON_UNAVAILABLE" ? COUPON_CHECKOUT_UNAVAILABLE : couponRefusal(reason, minQuantityFrom(result.error));
+      }
       // Só antes da migration. Nada foi criado ainda: o fluxo anterior assume,
       // a não ser com a proteção ligada — o fluxo anterior não sabe proteger.
       if (isBeforeMigration(result.error)) {
@@ -173,7 +256,7 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
   }
 
   if (begun.state === "READY") {
-    return { kind: "READY", status: 200, body: { ...orderFields(begun), checkoutUrl: String(begun.checkoutUrl) } };
+    return { kind: "READY", status: 200, body: { ...orderFields(begun), checkoutUrl: String(begun.checkoutUrl), ...couponFields(begun) } };
   }
   if (begun.state !== "START") return refusal(begun.state);
 
@@ -232,7 +315,7 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
 
   const answer = parseBegun(saved.data);
   if (answer?.state === "READY") {
-    return { kind: "READY", status: 201, body: { ...order, expiresAt: String(answer.expiresAt ?? order.expiresAt), checkoutUrl: String(answer.checkoutUrl) } };
+    return { kind: "READY", status: 201, body: { ...order, expiresAt: String(answer.expiresAt ?? order.expiresAt), checkoutUrl: String(answer.checkoutUrl), ...couponFields(begun) } };
   }
   // A concessão passou para outro envio ou a reserva mudou de estado: este link
   // não foi gravado e nunca é entregue ao cliente.

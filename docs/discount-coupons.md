@@ -2,15 +2,16 @@
 
 [README](../README.md) · [Pagamentos](payments.md) · [Banco](database.md) · [Stand-by](reservation-standby.md) · [Eventos especiais](special-events.md)
 
-**Estado (04/12/2026):** migration da fase 2 aplicada em produção em 13/11/2026; fase 3 (painel) na `main`, com `202612010001_coupon_update_guard.sql` aplicada e `COUPONS_ADMIN_ENABLED=true` só em Production desde 01/12/2026. **Etapa 1 da retomada (mínimo de participantes, `202612070001_coupon_min_quantity.sql`): PR draft, migration não aplicada.** `COUPONS_CHECKOUT_ENABLED` ausente (desligada), `coupon_settings.min_charge_cents` nulo e nenhum cupom criado em produção. O checkout público não chama nenhuma função de cupom.
+**Estado (04/12/2026):** migration da fase 2 aplicada em produção em 13/11/2026; fase 3 (painel) na `main`, com `202612010001_coupon_update_guard.sql` aplicada e `COUPONS_ADMIN_ENABLED=true` só em Production desde 01/12/2026. **Etapa 1 (mínimo de participantes) em produção desde 04/12/2026**: `202612070001_coupon_min_quantity.sql` aplicada por volta das 14:23 (postcheck OK) e #88 mergeado (`cff81d4`). **Etapa 2 (checkout protegido com cupom, `202612080001_reservation_checkout_coupons.sql`): PR draft, migration não aplicada.** `COUPONS_CHECKOUT_ENABLED` ausente (desligada), `coupon_settings.min_charge_cents` nulo e nenhum cupom criado em produção. O formulário público não tem campo de cupom.
 
 | Fase | Conteúdo | Estado |
 | --- | --- | --- |
 | 1 | Diagnóstico e arquitetura | Aprovada em 02/11/2026 |
 | 2 | Banco, regras, concorrência, auditoria, diagnósticos e rollback | Na `main` desde 12/11/2026 (PR #63); migration aplicada em produção em 13/11/2026 |
 | 3 | Painel: Marketing → Cupons de desconto | Na `main`; guarda de edição aplicada e `COUPONS_ADMIN_ENABLED=true` em Production (01/12/2026) |
-| Etapa 1 | Mínimo de participantes por reserva (`202612070001`) | PR draft; migration não aplicada |
-| 4 e 5 | Checkout (campo, prévia, aplicação, remoção) e `POST /api/reservations` com cupom → InfinitePay | Pendente |
+| Etapa 1 | Mínimo de participantes por reserva (`202612070001`) | Em produção desde 04/12/2026 (#88, `cff81d4`) |
+| Etapa 2 | Checkout protegido com cupom (`202612080001`): servidor e banco, sem campo público | PR draft; migration não aplicada; `COUPONS_CHECKOUT_ENABLED` desligada |
+| Etapa 3 | Campo público no formulário (prévia, aplicação, remoção) | Pendente |
 | 5b | Relatórios (detalhe da reserva, lista, métricas) | Pendente |
 | 6 | Homologação e ativação | Pendente |
 
@@ -120,6 +121,23 @@ Depois desta migration, os postchecks antigos do Stand-by (`reservation_standby_
 
 Pendência para a fase 5b: o diálogo de Stand-by do painel mostra `unitPriceCents` ("R$ X por participante"), que numa reserva com cupom é o valor com desconto.
 
+## Checkout protegido com cupom (Etapa 2)
+
+`POST /api/reservations` aceita `couponCode` **só com `COUPONS_CHECKOUT_ENABLED=true`**. Desligada, um código enviado é recusado (`COUPONS_DISABLED`, 409): nunca cobra o preço cheio em silêncio no lugar de um desconto pedido. Sem código, ou com código em branco, o pedido é exatamente o de antes. Só o código vem do navegador; percentual, desconto e total são do banco.
+
+- **Banco.** `begin_reservation_checkout` mantém a assinatura e passa a chamar `reservation_checkout_begin` (interna, sem permissão para ninguém) sem cupom. `begin_reservation_checkout_with_coupon` (nova, só `service_role`) chama a mesma interna com o código. Chave nova com cupom → `create_pre_reservation_with_coupon` dentro da trava da chave (ordem: chave → cupom → sessão), que confere status, validade, experiência, limite, mínimo de participantes e mínimo de cobrança, e grava o unitário com desconto e o uso. Qualquer recusa desfaz tudo: nenhuma reserva, vaga ou uso.
+- **Idempotência.** Chave que já tem reserva: o cupom pedido precisa ser o da reserva (`coupon_redemptions.code`), ou nenhum dos dois. Outro cupom, sem cupom depois de com, com cupom depois de sem, ou quantidade e contato diferentes → `MISMATCH` (409, `NEW_KEY`). O reenvio idêntico devolve a mesma reserva e o mesmo link, sem validar o cupom de novo nem gravar outro uso — mesmo que o cupom tenha sido desativado ou esgotado no meio-tempo.
+- **Valor.** O link protegido sai com `reservations.total_cents` (quantidade × unitário com desconto), com pagamento único e validade de 120 min. A confirmação exige esse valor exato; o preço cheio não confirma. Reconciliação, alertas, corte no início da turma, estornos e Caixa não mudam.
+- **Usos nas falhas e no pagamento** (estados de sempre, derivados da reserva — nenhum estado novo):
+  - falha certa ao criar o link (configuração ausente, proteção indisponível) → reserva cancelada → uso `LAPSED`, o limite volta na hora;
+  - falha incerta (timeout, erro do provedor) → a reserva fica por até 15 min porque o link pode existir → uso `RESERVED`; o reenvio da mesma chave conclui sem outro uso;
+  - expirada com link → janela de segurança do pagamento (uso continua `RESERVED`) → depois `EXPIRED` e o uso `LAPSED`;
+  - pago pelo valor exato → `CONFIRMED`, conta para sempre; Pix tardio reconciliado volta a contar, mesmo acima do limite (regra da fase 2);
+  - pago depois do início da turma → não confirma, o uso não vira `CONFIRMED`;
+  - cancelada depois de paga → `CANCELLED_AFTER_PAYMENT`, continua contando até a liberação manual;
+  - Stand-by e troca de turma do mesmo preço preservam o valor e o uso; estorno não muda o uso e não pode passar do valor cobrado.
+- **Respostas.** Recusa do cupom → `COUPON_REJECTED` (422) com `couponReason`, `minQuantity` (quando houver) e a mensagem de `lib/coupons/rules.ts`. Cupons desligados no banco (`min_charge_cents` nulo) ou função ausente → `COUPON_CHECKOUT_UNAVAILABLE` (503, `SAME_KEY`), nunca o fluxo sem cupom. A reserva com cupom devolve também `coupon` (resumo do desconto); sem cupom, a resposta não ganha campo nenhum.
+
 ## Painel (fase 3): Marketing → Cupons de desconto
 
 Só existe com `COUPONS_ADMIN_ENABLED=true` (variável de servidor, valor exato `true`). Desligada: o grupo "Marketing" some do menu, as páginas mostram "não encontrada" sem nenhum dado de cupom (o painel transmite a página em partes, então o status HTTP é 200, como no Stand-by) e as rotas respondem 404 a quem tem sessão (sem sessão, o middleware responde 401 antes). A fase 3 usa as RPCs da fase 2, que conferem o papel de novo em cada chamada, e cria uma só: a edição com versão (abaixo).
@@ -166,7 +184,15 @@ O mínimo aceito pela InfinitePay **não está confirmado** e o código não pre
 
 **Fase 2: aplicada em 13/11/2026.** O roteiro abaixo fica como registro.
 
-**Mínimo de participantes (`202612070001_coupon_min_quantity.sql`): não aplicada.** Acrescenta `coupons.min_quantity` (padrão 1, restrição 1–20) e troca 7 funções: `preview_coupon`, `create_pre_reservation_with_coupon` e `admin_coupon_json` mantêm a assinatura; `coupon_admin_input_error`, `admin_create_coupon`, `admin_update_coupon` e `admin_update_coupon_if_unchanged` ganham `p_min_quantity` logo depois do percentual (as antigas são removidas, para nenhum caminho gravar cupom sem o mínimo). Não toca cupons, usos, reservas, pagamentos nem `begin_reservation_checkout`.
+**Checkout protegido com cupom (`202612080001_reservation_checkout_coupons.sql`): não aplicada.** Só funções: muda o corpo de `begin_reservation_checkout` (mesma assinatura) e cria `reservation_checkout_begin` e `begin_reservation_checkout_with_coupon`. Nenhuma tabela, coluna ou linha muda.
+
+1. `supabase/diagnostics/reservation_checkout_coupons_preflight.sql` → `RESERVATION_CHECKOUT_COUPONS_PREFLIGHT_OK` OK (hash atual de `begin_reservation_checkout` e das dependências). Guardar impressões e `ASSINATURA_DAS_OUTRAS_FUNCOES`.
+2. A migration em `begin;` + `set local lock_timeout = '5s';` … `commit;`.
+3. `supabase/diagnostics/reservation_checkout_coupons_postcheck.sql` → `RESERVATION_CHECKOUT_COUPONS_POSTCHECK_OK` OK, com impressões e assinatura iguais às do preflight.
+4. Merge do PR. A ordem é indiferente para quem não usa cupom: o código publicado chama `begin_reservation_checkout` com os mesmos 8 argumentos, que continua existindo; o código novo só chama `…_with_coupon` com `COUPONS_CHECKOUT_ENABLED=true`, e sem a função recusa em vez de cobrar o preço cheio. Recomendado: migration, postcheck e merge em seguida.
+5. Rollback: `supabase/rollback/202612080001_reservation_checkout_coupons.rollback.sql` devolve `begin_reservation_checkout` à versão da fase 4A e remove as duas funções novas; reservas e usos ficam. Rodar antes do rollback da Etapa 1.
+
+**Mínimo de participantes (`202612070001_coupon_min_quantity.sql`): aplicada em 04/12/2026 (~14:23, postcheck OK, linha de base idêntica), seguida do merge do #88.** Acrescenta `coupons.min_quantity` (padrão 1, restrição 1–20) e troca 7 funções: `preview_coupon`, `create_pre_reservation_with_coupon` e `admin_coupon_json` mantêm a assinatura; `coupon_admin_input_error`, `admin_create_coupon`, `admin_update_coupon` e `admin_update_coupon_if_unchanged` ganham `p_min_quantity` logo depois do percentual (as antigas são removidas, para nenhum caminho gravar cupom sem o mínimo). Não toca cupons, usos, reservas, pagamentos nem `begin_reservation_checkout`.
 
 1. `supabase/diagnostics/coupon_min_quantity_preflight.sql` → `COUPON_MIN_QUANTITY_PREFLIGHT_OK` OK. Guardar as impressões de cupons, usos e reservas e `ASSINATURA_DAS_OUTRAS_FUNCOES`.
 2. A migration em `begin;` + `set local lock_timeout = '5s';` … `commit;`.
@@ -208,4 +234,6 @@ Correção da revisão de 02/11/2026. Contar os usos sem trava não bastava: o u
 - `tests/discount-coupons-concurrency.test.ts` (Postgres real, obrigatório no CI): 16 compras para 5 usos, último uso disputado (com confirmação e com desistência), a mesma tentativa em paralelo, cupom e vagas disputados juntos sem deadlock, e edição do limite durante uma compra.
 - `tests/discount-coupons-min-quantity.test.ts` (PGlite, todas as migrations): mínimo 1, 2 e 20; valores inválidos (0, 21, nulo, fração, texto) no TypeScript, na função e na restrição da coluna; quantidade abaixo, igual e acima do mínimo na prévia e na pré-reserva (recusa sem reserva nem uso); cálculo (2 × R$ 70,00 com 10% = R$ 126,00); idempotência; edição antes e depois do primeiro uso com auditoria antes/depois; formulário antigo sem o campo recusado; mínimo de cobrança e confirmação por valor exato preservados; migration duas vezes sem mudar cupons, usos e reservas; preflight, postcheck e rollback (recusa e volta às funções originais); permissões.
 - `tests/discount-coupons-concurrency.test.ts` também cobre o mínimo: subir o mínimo durante uma compra espera e é recusado (`COUPON_LOCKED_FIELDS`); compra que chega durante a edição espera e decide com o mínimo novo; 16 compras simultâneas, metade abaixo do mínimo.
+- `tests/reservation-checkout-coupons.test.ts` (Etapa 2, PGlite, proteção do link ligada): sem cupom igual a antes; cupom válido (link de R$ 126,00 com pagamento único e 120 min); arredondamento; inválido, inativo, mínimo de participantes, esgotado, abaixo do mínimo de cobrança e cupons desligados no banco (sem reserva nem chamada ao gateway); reenvio idêntico; outro cupom, sem cupom e quantidade diferente (`MISMATCH`); envios simultâneos; falha certa e incerta ao criar o link; pagamento exato e divergente; expiração com janela de segurança e Pix tardio; cancelamento antes e depois do pagamento; pagamento depois do início da turma; remarcação; estorno; pedido HTTP com variável desligada e ligada; função ausente; permissões; preflight, postcheck, migration repetida e rollback.
+- `tests/reservation-checkout-coupons-concurrency.test.ts` (Postgres real, obrigatório no CI): 12 pessoas para 3 usos e para o último uso; 12 envios da mesma tentativa; mesma chave com cupons diferentes e sem cupom ao mesmo tempo; cupom e vagas disputados juntos sem deadlock; edição do mínimo durante um checkout.
 - `tests/discount-coupons-rollback-concurrency.test.ts` (Postgres real, obrigatório no CI, um banco por cenário): A) compra aberta com uso gravado → o rollback espera e recusa depois do commit; B) compra que desiste → o rollback segue; C) rollback com as travas → a compra espera e falha sem pré-reserva; D) uso confirmado → recusa com tudo preservado; E) transação que leu reservas e depois compra com cupom → sem deadlock.

@@ -1,5 +1,7 @@
 import { NextResponse, after } from "next/server";
 
+import { couponFromReservationRequest } from "@/lib/coupons/checkout-request";
+import { isCouponsCheckoutEnabled } from "@/lib/coupons/flags";
 import { eventBookingRejection, loadSessionBookingRules, type RulesQueryClient } from "@/lib/events/booking";
 import { isEventBookingOpen } from "@/lib/events/flags";
 import { getPaymentProvider } from "@/lib/payments";
@@ -76,7 +78,12 @@ export async function POST(request: Request) {
   const admin = getSupabaseAdminClient();
   if (!admin) return NextResponse.json({ message: "Sistema de reservas ainda não configurado." }, { status: 503 });
 
-  const input = validation.data;
+  // Só o código do cupom vem do navegador; desligado, um código enviado é recusado.
+  const coupon = couponFromReservationRequest(body, isCouponsCheckoutEnabled());
+  if (!coupon.ok) {
+    return NextResponse.json({ message: coupon.message, code: coupon.code, errors: { [coupon.field]: coupon.message } }, { status: coupon.status });
+  }
+  const input = { ...validation.data, ...(coupon.code ? { couponCode: coupon.code } : {}) };
 
   // Evento especial: a venda só existe com EVENT_BOOKING_OPEN, e o pedido
   // respeita o máximo de participantes do evento. Decidido aqui, no servidor,
@@ -139,8 +146,13 @@ export async function POST(request: Request) {
     );
   }
   if (outcome.kind === "REFUSED") {
-    const { status, message, code, retry } = outcome;
-    return NextResponse.json({ message, ...(code ? { code } : {}), ...(retry ? { retry } : {}) }, { status });
+    const { status, message, code, retry, couponReason, minQuantity } = outcome;
+    return NextResponse.json({
+      message, ...(code ? { code } : {}), ...(retry ? { retry } : {}),
+      // Recusa do cupom: nada foi criado; o motivo e o mínimo exigido ajudam a tela.
+      ...(couponReason ? { couponReason, errors: { couponCode: message } } : {}),
+      ...(minQuantity !== undefined ? { minQuantity } : {}),
+    }, { status });
   }
 
   // Alguém acabou de começar a pagar: é quando existem reservas em risco para
