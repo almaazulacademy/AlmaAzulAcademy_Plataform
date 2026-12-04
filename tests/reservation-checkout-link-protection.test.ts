@@ -559,3 +559,30 @@ test("preflight, postcheck, relatório, migration repetida e rollback", async ()
   const columns = await other.query(`select column_name from information_schema.columns where table_name = 'reservation_checkout_attempts' and column_name like 'link_%'`);
   assert.equal(columns.rows.length, 2, "o rollback guarda as colunas como auditoria");
 });
+
+test("primeiras vendas: consulta somente leitura separa link criado de pagamento e acusa link sem proteção", async () => {
+  const PATH = "supabase/diagnostics/reservation_checkout_link_protection_first_sales.sql";
+  const sql = source(PATH);
+  assert.match(sql, /timestamptz '2026-12-04 10:22:45-03' as desde/, "desde = deployment 3frsaokwy Ready");
+  assert.doesNotMatch(sql.replace(/^\s*--.*$/gm, ""), /\b(insert|update|delete|drop|alter|create|truncate|grant|revoke)\b/i);
+  const since = (when: string) => sql.replace("timestamptz '2026-12-04 10:22:45-03'", `timestamptz '${when}'`);
+  const rows = async (text: string) => new Map((await h.fx.rows(text)).map((item) => [item.check_name as string, item]));
+  // Sem reservas na janela: nada a conferir, nada reprovado.
+  const empty = await rows(since("2999-01-01 00:00:00-03"));
+  assert.equal(empty.get("RESERVAS_DESDE_A_ATIVACAO")?.result, "0 (com link: 0, pagas: 0)");
+  assert.equal(empty.get("LINK_PROTECTION_FIRST_SALES_OK")?.status, "OK");
+  // Esta suíte criou links com e sem proteção: os sem proteção reprovam; os protegidos vencem em created_at + 120 min.
+  const all = await rows(since("2000-01-01 00:00:00-03"));
+  assert.ok(Number(all.get("LINK_SEM_PROTECAO")?.result) > 0);
+  assert.equal(all.get("LINK_SEM_PROTECAO")?.status, "FALHOU");
+  assert.equal(all.get("LINK_PROTECTION_FIRST_SALES_OK")?.status, "FALHOU");
+  assert.equal(all.get("VALOR_DO_LINK_DIFERENTE_DO_BANCO")?.status, "OK");
+  const details = [...all.values()].filter((item) => String(item.check_name).startsWith("DETALHE "));
+  assert.ok(details.some((item) => /links=1 protegidos=1 validade_dif_s=0\.\d /.test(String(item.result))), "há link protegido com validade exata");
+  // Só diverge a reserva cujo created_at o h.expire recuou 3 h depois do link: a consulta acusa (10800 s).
+  const shifted = details.filter((item) => !/validade_dif_s=(0\.\d|-) /.test(String(item.result)));
+  assert.ok(shifted.length > 0 && shifted.every((item) => /validade_dif_s=10(799|800)\.\d /.test(String(item.result))), JSON.stringify(shifted));
+  assert.equal(all.get("VALIDADE_DIFERENTE_DE_120_MIN")?.result, String(shifted.length));
+  assert.equal(all.get("VALIDADE_DIFERENTE_DE_120_MIN")?.status, "FALHOU");
+  assert.ok(details.every((item) => !/@|https?:/.test(String(item.result))), "sem e-mail nem link no resultado");
+});

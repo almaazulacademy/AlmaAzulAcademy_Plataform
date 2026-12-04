@@ -2,11 +2,11 @@
 
 [Idempotência do link](reservation-checkout-idempotency.md) · [Reconciliação](payment-reconciliation.md)
 
-**Estado: migration `202612040001_reservation_checkout_link_protection.sql` aplicada em produção em 02/12/2026 às 13:02 (BRT), com `LINK_PROTECTION_POSTCHECK_OK`, `CHECKOUT_POSTCHECK_OK`, `PAYMENT_REFERENCES_POSTCHECK_OK` e `LINK_PROTECTION_OFF_OK`; nenhuma reserva, tentativa, evento, auditoria ou referência mudou. `INFINITEPAY_LINK_OPTIONS` e `INFINITEPAY_API_KEY` ausentes.** A arquitetura aprovada (decisões D1–D5) está em [infinitepay-links-unicos.md](infinitepay-links-unicos.md) (PR #80, na main desde 02/12/2026).
+**Estado: LIGADA em Production desde 04/12/2026 às 10:22:45 (BRT)**: `INFINITEPAY_LINK_OPTIONS=true` só em Production, deployment `3frsaokwy` (mesmo código `d1133f4`). Registro, contingência e acompanhamento das primeiras vendas em [Ativação em Production](#ativação-em-production-04122026). Migration `202612040001` aplicada em 02/12/2026 às 13:02 (BRT). A arquitetura aprovada (decisões D1–D5) está em [infinitepay-links-unicos.md](infinitepay-links-unicos.md) (PR #80, na main desde 02/12/2026).
 
 ## O que muda
 
-| | Desligada (hoje) | Ligada (`INFINITEPAY_LINK_OPTIONS=true`) |
+| | Desligada (até 04/12/2026) | Ligada (`INFINITEPAY_LINK_OPTIONS=true`, desde 04/12/2026) |
 | --- | --- | --- |
 | Pedido à InfinitePay | idêntico ao de antes, byte a byte, sem `X-Api-Key` | o mesmo corpo + `options: { single_payment: true, valid_until }` e `X-Api-Key` |
 | Banco | nada novo é chamado | `protect_reservation_checkout` grava a proteção na tentativa antes da chamada |
@@ -146,3 +146,57 @@ Remover `INFINITEPAY_LINK_OPTIONS` em Production (ou deixar diferente de `true`)
    - relatório;
    - logs `checkout_link_protection_failed`;
    - primeiros pagamentos e webhooks.
+
+## Ativação em Production (04/12/2026)
+
+### Preflight (somente leitura, 10:15–10:20 BRT)
+
+| Item | Resultado |
+| --- | --- |
+| Código | `main` = `d1133f4`, CI verde (run 47340401639); domínio servindo `nv2b602qj` (`d1133f4`) |
+| `LINK_PROTECTION_POSTCHECK_OK` | 0 falhas; 5 funções com o hash publicado; 0 de 11 tentativas protegidas |
+| `REFUNDS_POSTCHECK_OK` (B) | 0 falhas; reservas 1698 `ac2ec3bc…`, eventos 19337 `4c484688…`, referências 9 `5f14c386…`, outras funções 226 `0701159d…`, 0 estornos |
+| Postcheck A | as 2 funções próprias da A OK; as 4 que a B substituiu mostram os hashes finais da B (esperado: o postcheck da A é anterior à B) |
+| `INFINITEPAY_API_KEY` | existe, Sensitive, só Production, sem alteração desde 02/12 15:46. O `nv2b602qj` foi gerado depois (04/12 10:05), então a chave estava no ambiente de execução; é a mesma chave dos T1–T7 de 03/12. Valor nunca lido |
+| `INFINITEPAY_LINK_OPTIONS`, `COUPONS_CHECKOUT_ENABLED` | ausentes (28 variáveis) |
+| Operação | 0 tentativas em curso, 0 pré-reservas segurando vaga, 0 alertas de pagamento abertos, 0 transações longas, 0 locks em espera, nenhuma turma nas 6 h seguintes; `needsReview` = 54 (linha de base); 0 cupons |
+
+### Ativação
+
+1. 10:20: `INFINITEPAY_LINK_OPTIONS` = `true` criada pelo painel da Vercel, tipo Config, **só Production** (29 variáveis; valor conferido `'true'` pela API). Nenhuma outra variável mudou.
+2. 10:21: Redeploy do `nv2b602qj` (mesmo código, sem commit). Novo deployment **`3frsaokwy`** (`dpl_HPjk7VwjF5ZgpUYzLUXtBAhGE8nA`), Ready às **10:22:45**; `www.almaazulacademy.com.br`, `almaazulacademy.com.br` e `imers-o-parano-land-page.vercel.app` apontam para ele.
+
+### Postcheck da ativação (10:23–10:30)
+
+- Agenda (91 turmas), formulário de reserva (sem campo de cupom) e `/admin` (Caixa: bruto R$ 153.683, estornos R$ 0, sem destino R$ 7.710 / 59; 54 para revisar; 1.141 confirmadas) iguais a antes.
+- Logs do `3frsaokwy`: nenhum erro; 133 requisições, só 404 em `/favicon.ico`; nenhum `checkout_link_protection_failed`.
+- `LINK_PROTECTION_POSTCHECK_OK` e `REFUNDS_POSTCHECK_OK` com **as mesmas impressões** do preflight: nenhuma reserva, valor, vaga, evento, referência ou tentativa mudou. Nenhuma reserva fictícia nem pagamento de teste.
+
+### Primeiras vendas reais
+
+`supabase/diagnostics/reservation_checkout_link_protection_first_sales.sql` (somente leitura, `desde` = 10:22:45) separa **link criado** (tentativa `COMPLETED`) de **pagamento confirmado** (evento de pagamento) e confere, por reserva: link protegido, validade = `created_at` + 120 min, valor do link = total do banco = quantidade × unitário, um link por reserva, confirmação única, nenhuma confirmação depois do início, referência da transação, alertas e concessões presas. Testado em produção: com `desde` em 03/12 ele acusa as 6 vendas de 03/12 como "sem proteção" (correto, anteriores à ativação); com `desde` = ativação, 0 reservas e 0 falhas.
+
+| Venda | Reserva | Link protegido | Pagamento |
+| --- | --- | --- | --- |
+| 1–5 | **pendente**: nenhuma reserva desde a ativação (até 10:30) | — | — |
+
+Rodar a consulta depois de cada uma das 5 primeiras reservas e preencher a tabela. Na primeira, conferir também os logs (`checkout_link_protection_failed`).
+
+### Contingência
+
+Gatilhos para desligar: qualquer `FALHOU` na consulta acima, `checkout_link_protection_failed` nos logs, cliente sem link, `PROVIDER_AUTH_REJECTED`/`MISSING_API_KEY` (a D2 trava novas vendas até corrigir).
+
+1. **Interromper e diagnosticar**: rodar a consulta das primeiras vendas e o relatório (`reservation_checkout_link_protection_report.sql`); guardar a saída.
+2. **Desligar** (≈2 min): na Vercel, remover `INFINITEPAY_LINK_OPTIONS` de Production (ou trocar o valor para `false`) e fazer Redeploy do deployment atual. Alternativa imediata: **Instant Rollback para o `nv2b602qj`** (mesmo código, gerado antes da variável, portanto sem a proteção); depois remover a variável para que o próximo deploy não a religue.
+3. **Preservar o histórico**: não apagar tentativas, eventos, referências, estornos, colunas ou migrations. A migration `202612040001` fica: sem a variável, nada a chama.
+4. **Links já emitidos não mudam**: um link protegido emitido continua de pagamento único e vence no prazo gravado, mesmo depois de desligar. Desligar só afeta links novos.
+5. Conferir: `LINK_PROTECTION_OFF_OK` (`reservation_checkout_link_protection_off_check.sql`, `desde` = horário do novo deploy) na venda seguinte.
+
+### Riscos residuais
+
+- **Pix gerado antes do vencimento e pago depois** (T4): o Pix tem prazo próprio (dias) e é aceito. Segue a regra de pagamento tardio: confirma se ainda houver vaga e a turma não começou; sem vaga vira alerta "aprovado sem vaga"; depois do início vira "Pago depois do início da turma" (Correção A), sem confirmar nem enviar e-mail.
+- **Estorno invisível** no `payment_check` (T7): só conta o que for registrado no painel (Correção B).
+- **Chave revogada ou trocada** trava novas vendas (erro controlado, sem cobrança) até corrigir ou desligar.
+- **Tela "Algo deu errado"** da InfinitePay para link pago ou vencido, sem explicação ao cliente.
+- **Desconto geral de Pix** na conta InfinitePay precisa continuar desligado (mudaria o valor cobrado).
+- Links sem proteção criados antes de 10:22:45 continuam válidos até o prazo da reserva (no máximo 2 h): nenhum estava aberto na ativação.
