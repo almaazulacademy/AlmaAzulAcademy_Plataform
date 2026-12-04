@@ -19,8 +19,8 @@ A ordem proposta, migration A → código A → migration B → código B, cairi
 | --- | --- | --- | --- |
 | 1 | ✅ 04/12/2026: merge do #85 (squash `dfa5bb4`), CI verde, deploy `mafll8qxt` | Código publicado. Comportamento igual ao de hoje | Instant Rollback na Vercel |
 | 2 | ✅ 04/12/2026 ~09:41: preflight A → migration A → postcheck A (0 falhas, impressões idênticas) | Nada confirma depois do início | `202612050001_payment_after_session_start.rollback.sql` |
-| 3 | #86 rebaseado sobre a `main` (só os commits da B), CI verde, merge (squash) | Código publicado. Painéis ainda ocultos | Instant Rollback |
-| 4 | Preflight B → migration B → postcheck B | Painéis de estorno e caixa aparecem; estorno registrado bloqueia confirmação | `202612060001_payment_refunds.rollback.sql` |
+| 3 | ✅ 04/12/2026: #86 mergeado (squash `d1133f4`), CI verde, deploy `nv2b602qj` | Código publicado. Painéis ainda ocultos | Instant Rollback |
+| 4 | ✅ 04/12/2026: preflight B → migration B → postcheck B (0 falhas, impressões idênticas) | Painéis de estorno e caixa aparecem; estorno registrado bloqueia confirmação | `202612060001_payment_refunds.rollback.sql` |
 
 Entre os passos, confira o painel (alertas, "Pagamentos para revisar", reservas) e os logs da Vercel. Não é preciso esperar dias. O passo 3 só depende de o 2 ter dado OK.
 

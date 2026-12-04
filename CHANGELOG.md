@@ -1,8 +1,14 @@
 # Changelog
 
+## Pagamentos — links protegidos da InfinitePay ligados em Production
+
+- **04/12/2026 10:22:45 (BRT):** `INFINITEPAY_LINK_OPTIONS=true` só em Production, aplicada por redeploy sem mudança de código (`3frsaokwy`, `d1133f4`). Links novos: pagamento único, validade de 120 min a partir da criação da reserva, valor exato do banco; falha da proteção nunca vira link sem proteção.
+- Preflight e postcheck com impressões idênticas (nenhuma reserva, valor ou vaga mudou); cupons no checkout continuam desligados.
+- Nova consulta somente leitura `reservation_checkout_link_protection_first_sales.sql` para as primeiras vendas reais. Registro, contingência (desligar = remover a variável + redeploy, ou Instant Rollback para `nv2b602qj`) e riscos residuais em [docs/infinitepay-link-protegido.md](docs/infinitepay-link-protegido.md#ativação-em-production-04122026).
+
 ## Pagamentos — estornos auditáveis no painel (Correção B)
 
-- **Migration `202612060001` (não aplicada, depende da Correção A):** o admin principal registra estornos feitos no app da InfinitePay (valor, data, motivo, comprovante, transação), inclusive parciais, num histórico só de acréscimo com anulação auditada e sem duplicidade.
+- **Migration `202612060001`, aplicada em produção em 04/12/2026 (postcheck OK, #86 = `d1133f4`):** o admin principal registra estornos feitos no app da InfinitePay (valor, data, motivo, comprovante, transação), inclusive parciais, num histórico só de acréscimo com anulação auditada e sem duplicidade.
 - Uma transação com estorno registrado **nunca é confirmada automaticamente**, porque `paid=true` da InfinitePay não exclui estorno. O painel inicial ganha o **Caixa** (bruto, estornos, líquido e dinheiro sem destino).
 - Confirmação pelo painel não conta como dinheiro: na remarcação de um pagamento tardio, a transação real sustenta a reserva e entra uma vez só no bruto. Roteiro de implantação de A e B em [docs/implantacao-correcoes-a-b.md](docs/implantacao-correcoes-a-b.md).
 - O webhook `refunded` continua **desligado**: não tem assinatura nem consulta que o confirme. Detalhes, limites e publicação em [docs/estornos-auditaveis.md](docs/estornos-auditaveis.md).
