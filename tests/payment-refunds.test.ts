@@ -223,6 +223,40 @@ test("remarcação: pagamento após o início confirmado pelo painel conta uma v
   assert.equal((await payments(late.id)).refundState, "NONE");
 });
 
+test("caixa com estorno parcial e anulação: bruto fixo, estornado e líquido acompanham", async () => {
+  const b = await paidAndConfirmed("RF30");
+  const base = await summary();
+  const part = await record(b.id, "RF30", 2_500);
+  let now = await summary();
+  assert.deepEqual([Number(now.grossCents) - Number(base.grossCents), Number(now.refundedCents) - Number(base.refundedCents), Number(now.netCents) - Number(base.netCents)], [0, 2_500, -2_500]);
+  assert.ok(!now.loose.some((item) => item.reservationId === b.id), "parcial numa confirmada: continua sustentando a reserva");
+  await voidRefund(part.id as string);
+  now = await summary();
+  assert.deepEqual([Number(now.grossCents), Number(now.refundedCents), Number(now.netCents)], [Number(base.grossCents), Number(base.refundedCents), Number(base.netCents)], "anulado não conta");
+  await record(b.id, "RF30", 7_000);
+  now = await summary();
+  assert.equal(Number(now.refundedCents) - Number(base.refundedCents), 7_000);
+  assert.equal(Number(now.netCents), Number(now.grossCents) - Number(now.refundedCents));
+});
+
+test("webhook: 200 só para resultado tratado e gravado; falha de banco continua 503 (reenvio)", async () => {
+  const route = source("app/api/payments/infinitepay/webhook/route.ts");
+  assert.match(route, /if \(outcome === "PROVIDER_UNAVAILABLE" \|\| outcome === "INCONCLUSIVE"\) return 503;/);
+  const flow = source("lib/reservations/payment-confirmation.ts");
+  // Erro na RPC de reconciliação (nada gravado) vira PROVIDER_UNAVAILABLE, portanto 503.
+  assert.match(flow, /if \(reconciliation\.error\) \{[\s\S]*?return result\("PROVIDER_UNAVAILABLE"\);/);
+  // REFUNDED só sai depois de o banco gravar o evento e a referência, na mesma transação.
+  const a = await booking();
+  assert.equal((await notice(a.id, "RF31")).outcome, "INCONCLUSIVE", "sem resposta certa: 503, a InfinitePay reenvia");
+  await record(a.id, "RF31", 7_000);
+  approve(a.id, "RF31");
+  const done = await notice(a.id, "RF31");
+  assert.deepEqual([done.outcome, done.retryable, done.confirmed], ["REFUNDED", false, false], "tratado: 200");
+  assert.equal((await fx.rows(`select 1 from public.payment_events where provider_event_id = 'RF31:refunded'`)).length, 1, "gravado antes da resposta");
+  const [ref] = await fx.rows(`select state from public.payment_references where reservation_id = $1::uuid and transaction_id = 'RF31'`, [a.id]);
+  assert.equal(ref.state, "APPROVED", "a transação fica guardada para conferência");
+});
+
 test("leitura exige administrador; funções fechadas para a API pública", async () => {
   await assert.rejects(() => fx.call(`public.admin_payment_cash_summary($1::uuid, 10)`, [INSTRUCTOR]), /ADMIN_FORBIDDEN/);
   for (const fn of [
