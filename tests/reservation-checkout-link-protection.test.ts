@@ -435,10 +435,12 @@ test("valores: o pedido sai com o total do banco, inclusive com desconto e arred
   for (const [percent, quantity, unit] of cases) {
     const code = `PROT${percent}X${quantity}`;
     await h.fx.call(`public.admin_create_coupon('c0000000-0000-4000-8000-000000000001'::uuid, $1::text, $2::integer, 1, null, null, null, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`, [code, percent]);
-    const input = await h.request({ quantity });
-    const created = await h.fx.rows(`select public.create_pre_reservation_with_coupon($1::uuid, $2, $3, $4, $5, $6::integer, '', $7::uuid, $8::text) as r`, [input.sessionId, input.fullName, input.cpf, input.phone, input.email, quantity, input.idempotencyKey, code]).catch((error: Error) => error);
+    const input = { ...await h.request({ quantity }), couponCode: code };
     if (unit < 100) {
-      assert.ok(created instanceof Error && /COUPON_BELOW_MIN_CHARGE/.test(created.message), `abaixo de R$ 1,00 é recusado: ${String(created)}`);
+      const outcome = await run(input);
+      assert.equal(outcome.kind, "REFUSED", JSON.stringify(outcome));
+      assert.equal(outcome.kind === "REFUSED" && outcome.couponReason, "COUPON_BELOW_MIN_CHARGE", "abaixo de R$ 1,00 é recusado");
+      assert.equal(await h.count(input.sessionId), 0, "a recusa não deixa reserva");
       continue;
     }
     const body = ready(await run(input)).body;
@@ -523,7 +525,8 @@ test("rota, variáveis e navegador: a chave fica no servidor", () => {
 });
 
 test("preflight, postcheck, relatório, migration repetida e rollback", async () => {
-  const other = await fullDatabase();
+  // Diagnóstico histórico da fase 4B: o banco antes do checkout com cupom (202612080001), que muda begin_reservation_checkout.
+  const other = await fullDatabase({ until: "202612070001_coupon_min_quantity.sql" });
   const run = async (path: string) => new Map((await other.query<Record<string, string>>(source(path))).rows.map((item) => [item.check_name, item]));
   const PRE = "supabase/diagnostics/reservation_checkout_link_protection_preflight.sql";
   const POST = "supabase/diagnostics/reservation_checkout_link_protection_postcheck.sql";

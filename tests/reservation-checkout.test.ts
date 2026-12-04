@@ -348,12 +348,13 @@ test("sem vaga: mesma recusa de antes, sem reserva nem chamada ao gateway", asyn
   assert.equal(await h.count(input.sessionId), 1);
 });
 
-test("reserva com cupom (fase 4) continua com o valor congelado ao retomar a chave", async () => {
+test("reserva com cupom continua com o valor congelado ao retomar a chave com o mesmo cupom; sem o cupom é MISMATCH", async () => {
   await h.fx.rows(`update public.coupon_settings set min_charge_cents = 100`);
   await h.fx.call(`public.admin_create_coupon('c0000000-0000-4000-8000-000000000001'::uuid, 'RETOMA10', 10, 1, null, null, null, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`);
   const input = await h.request({ quantity: 1 });
   await h.fx.call(`public.create_pre_reservation_with_coupon($1::uuid, $2, $3, $4, $5, 1, '', $6::uuid, 'RETOMA10')`, [input.sessionId, input.fullName, input.cpf, input.phone, input.email, input.idempotencyKey]);
-  assert.equal(ready(await run(input)).body.totalCents, 6_300);
+  refused(await run(input), "CHECKOUT_MISMATCH", "NEW_KEY");
+  assert.equal(ready(await run({ ...input, couponCode: "retoma10" })).body.totalCents, 6_300);
   assert.equal(h.gateway.calls.at(-1)?.totalCents, 6_300);
 });
 
@@ -383,7 +384,9 @@ test("só o servidor executa; a trilha não guarda link nem dado pessoal; motor 
   assert.doesNotMatch(sql, /alter table public\.reservations|unit_price_cents|payment_events/);
   const route = source("app/api/reservations/route.ts");
   assert.match(route, /orderId: created\.reservationId,[\s\S]*?quantity: created\.quantity,\s+unitPriceCents: Math\.round\(created\.totalCents \/ created\.quantity\)/);
-  assert.doesNotMatch(route, /coupon/i);
+  // Etapa 2: só o código do cupom entra, atrás da variável; nenhum valor vem do navegador.
+  assert.match(route, /couponFromReservationRequest\(body, isCouponsCheckoutEnabled\(\)\)/);
+  assert.doesNotMatch(route, /totalCents: body|unitPriceCents: body|body\.(totalCents|unitPriceCents|percentOff|discount)/);
   assert.match(source("components/reservation/reservation-form.tsx"), /payload\.retry === "NEW_KEY"\) setIdempotencyKey\(crypto\.randomUUID\(\)\)/);
 });
 

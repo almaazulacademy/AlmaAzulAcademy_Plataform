@@ -1,8 +1,14 @@
 # Changelog
 
+## Cupons — checkout protegido com cupom (Etapa 2)
+
+- **Migration `202612080001` (não aplicada):** o checkout com link protegido passa a criar a reserva com cupom dentro da mesma trava da chave de idempotência. O banco valida o cupom e grava o valor com desconto; o link da InfinitePay sai com esse valor, com pagamento único e validade de 120 min. Só funções mudam; nenhuma tabela ou linha.
+- A mesma tentativa repetida devolve a mesma reserva sem outro uso; com outro cupom, sem cupom ou com dados diferentes é recusada. Falhas, expiração, pagamento tardio, cancelamento, remarcação e estornos seguem as regras de uso que já existiam.
+- `POST /api/reservations` aceita só o código do cupom, e só com `COUPONS_CHECKOUT_ENABLED=true` (desligada em Production; com ela desligada, um código enviado é recusado). Sem campo público ainda. Detalhes, publicação e rollback em [docs/discount-coupons.md](docs/discount-coupons.md#checkout-protegido-com-cupom-etapa-2).
+
 ## Cupons — mínimo de participantes por reserva (Etapa 1)
 
-- **Migration `202612070001` (não aplicada):** cada cupom ganha "Mínimo de participantes por reserva", de 1 a 20, padrão 1 (sem mínimo). Abaixo do mínimo o cupom não se aplica; a partir dele o desconto vale para todos (10% a partir de 2: 2 × R$ 70,00 = R$ 126,00). O banco confere na prévia e de novo na pré-reserva, sob a trava do cupom.
+- **Migration `202612070001`, aplicada em produção em 04/12/2026 (postcheck OK, #88 = `cff81d4`):** cada cupom ganha "Mínimo de participantes por reserva", de 1 a 20, padrão 1 (sem mínimo). Abaixo do mínimo o cupom não se aplica; a partir dele o desconto vale para todos (10% a partir de 2: 2 × R$ 70,00 = R$ 126,00). O banco confere na prévia e de novo na pré-reserva, sob a trava do cupom.
 - O mínimo trava depois do primeiro uso, como o percentual, e entra na auditoria de criação e edição. Cupons existentes ficam com 1; usos, reservas e pagamentos não mudam.
 - Painel: campo novo em criar e editar, bloqueado depois do primeiro uso, e linha no detalhe. Nada muda no checkout público, nos links da InfinitePay nem em `COUPONS_CHECKOUT_ENABLED`. Preflight, postcheck, rollback e ordem de publicação em [docs/discount-coupons.md](docs/discount-coupons.md#aplicação-em-produção).
 

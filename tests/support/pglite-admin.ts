@@ -13,7 +13,7 @@
 import type { PGlite } from "@electric-sql/pglite";
 
 type Failure = { code?: string; message?: string };
-type Result = { data: unknown; error: { code: string; message: string } | null };
+type Result = { data: unknown; error: { code: string; message: string; details?: string } | null };
 
 const IDENTIFIER = /^[a-z_][a-z0-9_]*$/;
 const COLUMNS = /^[a-z_][a-z0-9_]*(, [a-z_][a-z0-9_]*)*$/;
@@ -30,7 +30,9 @@ export function createPgliteAdmin(db: PGlite) {
 
   function asError(error: unknown): Result {
     const code = typeof (error as { code?: unknown }).code === "string" ? (error as { code: string }).code : "XX000";
-    return { data: null, error: { code, message: error instanceof Error ? error.message : String(error) } };
+    // Como o supabase-js: o DETAIL do Postgres chega em `details`.
+    const details = typeof (error as { detail?: unknown }).detail === "string" ? (error as { detail: string }).detail : undefined;
+    return { data: null, error: { code, message: error instanceof Error ? error.message : String(error), ...(details ? { details } : {}) } };
   }
 
   async function rpc(name: string, args: Record<string, unknown> = {}): Promise<Result> {

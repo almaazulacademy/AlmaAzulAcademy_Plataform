@@ -808,7 +808,7 @@ test("telas: liberação pede justificativa; formulário mostra campos bloqueado
 test("a fase 3 só cria a função de edição, não liga variável e não toca o checkout público", () => {
   const withCoupons = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((file) => file.endsWith(".sql") && /coupon/i.test(source(`supabase/migrations/${file}`)));
   // 202612070001 é a etapa do mínimo de participantes (tem os próprios testes em discount-coupons-min-quantity.test.ts).
-  assert.deepEqual(withCoupons.sort(), ["202611020001_discount_coupons.sql", "202612010001_coupon_update_guard.sql", "202612070001_coupon_min_quantity.sql"]);
+  assert.deepEqual(withCoupons.sort(), ["202611020001_discount_coupons.sql", "202612010001_coupon_update_guard.sql", "202612070001_coupon_min_quantity.sql", "202612080001_reservation_checkout_coupons.sql"]);
   const guard = source("supabase/migrations/202612010001_coupon_update_guard.sql").replace(/--[^\n]*/g, "");
   assert.equal(guard.match(/\bcreate\b/gi)?.length, 1);
   assert.doesNotMatch(guard, /\b(alter|drop|insert|delete|truncate|trigger)\b|update public\./i);
@@ -820,9 +820,11 @@ test("a fase 3 só cria a função de edição, não liga variável e não toca 
     try { source(path); return true; } catch { return false; }
   });
   assert.ok(publicFiles.length > 0);
-  for (const path of publicFiles) {
+  // Etapa 2: a rota aceita só o código, atrás de COUPONS_CHECKOUT_ENABLED; o resto do checkout público segue sem cupom.
+  for (const path of publicFiles.filter((item) => item !== "app/api/reservations/route.ts")) {
     assert.doesNotMatch(code(path), /coupon|isCouponsCheckoutEnabled/i, path);
   }
+  assert.match(code("app/api/reservations/route.ts"), /couponFromReservationRequest\(body, isCouponsCheckoutEnabled\(\)\)/);
   const data = code("lib/admin/coupons-data.ts");
   assert.doesNotMatch(data, /preview_coupon|create_pre_reservation_with_coupon|coupon_settings|isCouponsCheckoutEnabled/);
 });
