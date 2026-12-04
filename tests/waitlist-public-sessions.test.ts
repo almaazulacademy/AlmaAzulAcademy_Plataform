@@ -226,7 +226,7 @@ test("página de reserva: formulário só com vaga; esgotada diz Esgotado só co
   assert.match(page, /const waitlistEnabled = isWaitlistPublicEnabled\(\);/);
   assert.match(page, /waitlistEnabled && supabase && !session && upcoming && !comingSoon/);
   assert.match(page, /!isSessionBookable\(item\)/);
-  assert.match(page, /<ReservationForm session=\{session\} waitlistEnabled=\{waitlistEnabled\} waitlistSignup=\{waitlistSignup\} \/>/);
+  assert.match(page, /<ReservationForm session=\{session\} waitlistEnabled=\{waitlistEnabled\} waitlistSignup=\{waitlistSignup\} couponField=\{couponField\} \/>/);
   // A ordem dos estados: formulário (com vaga), esgotado, em breve, indisponível.
   const order = ["<ReservationForm", ") : soldOut ? (", ") : comingSoon ? (", "Sessão indisponível"].map((marker) => page.indexOf(marker));
   assert.ok(order.every((index) => index > 0), JSON.stringify(order));

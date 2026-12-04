@@ -821,9 +821,11 @@ test("a fase 3 só cria a função de edição, não liga variável e não toca 
   });
   assert.ok(publicFiles.length > 0);
   // Etapa 2: a rota aceita só o código, atrás de COUPONS_CHECKOUT_ENABLED; o resto do checkout público segue sem cupom.
-  for (const path of publicFiles.filter((item) => item !== "app/api/reservations/route.ts")) {
+  // Etapa 3: a página só decide se o campo aparece, pela mesma variável e por `coupon_field_visible`.
+  for (const path of publicFiles.filter((item) => item !== "app/api/reservations/route.ts" && item !== "app/reservar/[sessionId]/page.tsx")) {
     assert.doesNotMatch(code(path), /coupon|isCouponsCheckoutEnabled/i, path);
   }
+  assert.match(code("app/reservar/[sessionId]/page.tsx"), /couponFieldVisible\(couponsEnabled,/);
   assert.match(code("app/api/reservations/route.ts"), /couponFromReservationRequest\(body, isCouponsCheckoutEnabled\(\)\)/);
   const data = code("lib/admin/coupons-data.ts");
   assert.doesNotMatch(data, /preview_coupon|create_pre_reservation_with_coupon|coupon_settings|isCouponsCheckoutEnabled/);

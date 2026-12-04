@@ -12,6 +12,8 @@ import { WaitlistJoinLink } from "@/components/waitlist/join-link";
 import { SoldOutNotice } from "@/components/waitlist/sold-out-notice";
 import { getExperiencePlacement, getSessionAvailabilityContext } from "@/lib/bases/data";
 import { baseLocation } from "@/lib/bases/location";
+import { couponFieldVisible } from "@/lib/coupons/field-visibility";
+import { isCouponsCheckoutEnabled } from "@/lib/coupons/flags";
 import { eventBookingContext } from "@/lib/events/booking";
 import { getPublicEvent } from "@/lib/events/data";
 import { isEventBookingOpen, isEventsWaitlistEnabled } from "@/lib/events/flags";
@@ -77,6 +79,11 @@ export default async function ReservePage({ params }: { params: Promise<{ sessio
         .then((sessions) => sessions.find((item) => item.id === sessionId && !isSessionBookable(item)) ?? null)
         .catch(() => null)
     : null;
+  // Campo de cupom: só com COUPONS_CHECKOUT_ENABLED e, em evento, só se algum
+  // cupom ativo o seleciona. Desligado, nem consulta o banco.
+  const couponsEnabled = isCouponsCheckoutEnabled();
+  const couponAdmin = session && couponsEnabled ? getSupabaseAdminClient() : null;
+  const couponField = session ? await couponFieldVisible(couponsEnabled, couponAdmin ? (name, args) => couponAdmin.rpc(name, args) : null, session.id) : false;
 
   return (
     <main className="min-h-screen bg-paper pt-24">
@@ -102,7 +109,7 @@ export default async function ReservePage({ params }: { params: Promise<{ sessio
                 className="mb-8"
               />
               <BaseLocationCard location={event.location} className="mb-8" />
-              <ReservationForm session={session} event={eventBookingContext(event)} />
+              <ReservationForm session={session} event={eventBookingContext(event)} couponField={couponField} />
             </>
           ) : (
             <div className="rounded-4xl bg-white p-10 text-center sm:p-16" role="status">
@@ -135,7 +142,7 @@ export default async function ReservePage({ params }: { params: Promise<{ sessio
               className="mb-8"
             />
             {placement ? <BaseLocationCard location={baseLocation(placement.base)} className="mb-8" /> : null}
-            <ReservationForm session={session} waitlistEnabled={waitlistEnabled} waitlistSignup={waitlistSignup} />
+            <ReservationForm session={session} waitlistEnabled={waitlistEnabled} waitlistSignup={waitlistSignup} couponField={couponField} />
           </>
         ) : soldOut ? (
           <>

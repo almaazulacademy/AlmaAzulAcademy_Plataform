@@ -2,13 +2,16 @@
 
 import Link from "next/link";
 import type { FormEvent } from "react";
-import { useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
+import { CouponField } from "@/components/reservation/coupon-field";
 import { ReservationHold } from "@/components/reservation/reservation-hold";
 import { ReservationSummary } from "@/components/reservation/reservation-summary";
 import { Button } from "@/components/ui/button";
 import { WaitlistJoinLink } from "@/components/waitlist/join-link";
 import { SoldOutNotice } from "@/components/waitlist/sold-out-notice";
+import { attemptKey, codeToRecheck, COUPON_FORM_MESSAGES, couponSubmission, freshPreview, stateAfterCheckoutRefusal, stateFromPreview, type CouponFieldState } from "@/lib/coupons/form-state";
+import { normalizeCouponCode } from "@/lib/coupons/rules";
 import { eventQuantityLimit, type EventBookingContext } from "@/lib/events/booking";
 import type { BookingSession } from "@/lib/reservations/types";
 import { formatCpf, formatPhone, validateReservationInput } from "@/lib/reservations/validation";
@@ -18,6 +21,12 @@ type CreatedReservation = { publicCode: string; expiresAt: string; checkoutUrl: 
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
+}
+
+function withoutCouponError(errors: Record<string, string>) {
+  const rest = { ...errors };
+  delete rest.couponCode;
+  return rest;
 }
 
 const inputClass = "mt-2 h-12 w-full rounded-2xl border border-ink/15 bg-white px-4 outline-none transition focus:border-lake focus:ring-2 focus:ring-lake/15";
@@ -31,8 +40,12 @@ const inputClass = "mt-2 h-12 w-full rounded-2xl border border-ink/15 bg-white p
  * `event` (evento especial) troca os textos de turma por ingresso, limita a
  * quantidade ao máximo por pedido do evento e mostra a política de
  * cancelamento antes do pagamento. Sem ele, o formulário é o de sempre.
+ *
+ * `couponField` vem do servidor (`COUPONS_CHECKOUT_ENABLED` e
+ * `coupon_field_visible`). Desligado, nada de cupom: nem campo, nem prévia,
+ * nem `couponCode` no envio — o formulário é exatamente o de antes.
  */
-export function ReservationForm({ session, waitlistEnabled = false, waitlistSignup = false, event }: { session: BookingSession; waitlistEnabled?: boolean; waitlistSignup?: boolean; event?: EventBookingContext }) {
+export function ReservationForm({ session, waitlistEnabled = false, waitlistSignup = false, event, couponField = false }: { session: BookingSession; waitlistEnabled?: boolean; waitlistSignup?: boolean; event?: EventBookingContext; couponField?: boolean }) {
   const [spots, setSpots] = useState(session.remainingSpots);
   const [soldOut, setSoldOut] = useState(false);
   const [quantity, setQuantity] = useState(1);
@@ -41,6 +54,47 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
   const [message, setMessage] = useState("");
   const [created, setCreated] = useState<CreatedReservation | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
+  const [couponOpen, setCouponOpen] = useState(false);
+  const [couponDraft, setCouponDraft] = useState("");
+  const [coupon, setCoupon] = useState<CouponFieldState>({ kind: "IDLE" });
+  // Cupom do último envio (undefined: nada enviado ainda). Outro cupom → outra tentativa.
+  const [sentCoupon, setSentCoupon] = useState<string | null | undefined>(undefined);
+  const couponRequest = useRef(0);
+  const couponInput = useRef<HTMLInputElement>(null);
+
+  /** Confere o código no servidor para esta quantidade. Só a resposta mais recente vale. */
+  const checkCoupon = useCallback(async (rawCode: string, forQuantity: number) => {
+    const code = normalizeCouponCode(rawCode);
+    if (!code) return;
+    const ticket = ++couponRequest.current;
+    setCoupon({ kind: "CHECKING", code, quantity: forQuantity });
+    let status: number | null = null;
+    let payload: unknown = null;
+    try {
+      const response = await fetch("/api/coupons/preview", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ sessionId: session.id, quantity: forQuantity, couponCode: code }) });
+      status = response.status;
+      payload = await response.json().catch(() => null);
+    } catch {
+      status = null;
+    }
+    if (ticket !== couponRequest.current) return;
+    setCoupon(stateFromPreview(status, payload, code, forQuantity));
+  }, [session.id]);
+
+  // Quantidade mudou: a prévia anterior deixa de valer e é conferida de novo.
+  useEffect(() => {
+    if (!couponField) return;
+    const code = codeToRecheck(coupon, quantity);
+    if (code) void checkCoupon(code, quantity);
+  }, [couponField, coupon, quantity, checkCoupon]);
+
+  function removeCoupon() {
+    couponRequest.current += 1;
+    setCoupon({ kind: "IDLE" });
+    setCouponDraft("");
+    setErrors(withoutCouponError);
+    setMessage("");
+  }
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -56,19 +110,40 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
       idempotencyKey,
     };
     const validation = validateReservationInput(input);
-    if (!validation.success) { setErrors(validation.errors); return; }
+    // Sem o campo de cupom, nada de cupom no envio: o pedido é o de sempre.
+    const couponChoice = couponField ? couponSubmission(coupon, couponDraft, quantity) : { ok: true as const, code: null };
+    if (!validation.success || !couponChoice.ok) {
+      setErrors({ ...(validation.success ? {} : validation.errors), ...(couponChoice.ok ? {} : { couponCode: couponChoice.message }) });
+      if (!couponChoice.ok) {
+        setCouponOpen(true);
+        setMessage(validation.success ? COUPON_FORM_MESSAGES.FORM_ALERT : "");
+        if (validation.success) couponInput.current?.focus();
+      }
+      return;
+    }
+    const couponCode = couponChoice.code;
+    const key = couponField ? attemptKey(idempotencyKey, sentCoupon, couponCode, () => crypto.randomUUID()) : idempotencyKey;
+    if (key !== idempotencyKey) setIdempotencyKey(key);
+    if (couponField) setSentCoupon(couponCode);
 
     setPending(true);
     setErrors({});
     setMessage("");
     try {
-      const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(validation.data) });
+      const response = await fetch("/api/reservations", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ...validation.data, idempotencyKey: key, ...(couponCode ? { couponCode } : {}) }) });
       const payload: unknown = await response.json();
       if (!response.ok || !isRecord(payload)) {
         const apiErrors = isRecord(payload) && isRecord(payload.errors) ? payload.errors as Record<string, string> : {};
         setErrors(apiErrors);
         // Só o servidor encerra uma chave. Em erro de rede ela continua: reenviar retoma o mesmo pedido.
         if (isRecord(payload) && payload.retry === "NEW_KEY") setIdempotencyKey(crypto.randomUUID());
+        // Recusa do cupom (esgotou desde a prévia, venceu...): nada foi reservado; o preço volta ao cheio na tela.
+        if (couponField && isRecord(payload) && (typeof payload.couponReason === "string" || payload.code === "COUPONS_DISABLED")) {
+          setCoupon((current) => stateAfterCheckoutRefusal(current, payload, quantity));
+          setCouponOpen(true);
+          setMessage(`${typeof payload.message === "string" ? payload.message : COUPON_FORM_MESSAGES.REJECTED} Nenhuma vaga foi bloqueada. Remova o cupom para reservar sem desconto.`);
+          return;
+        }
         const conflict = response.status === 409 ? resolveReservationConflict(payload, waitlistEnabled) : { kind: "MESSAGE" as const };
         if (conflict.kind === "SOLD_OUT") {
           setSoldOut(true);
@@ -147,11 +222,31 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
             </div>
           </section>
         ) : null}
+        {couponField ? (
+          <CouponField
+            open={couponOpen}
+            onToggle={() => setCouponOpen((value) => !value)}
+            draft={couponDraft}
+            onDraftChange={(value) => {
+              setCouponDraft(value);
+              setErrors(withoutCouponError);
+              // Código editado depois de aplicado/recusado: a conferência anterior não vale mais.
+              if (coupon.kind !== "IDLE" && normalizeCouponCode(value) !== (coupon.kind === "APPLIED" ? coupon.coupon.code : coupon.code)) { couponRequest.current += 1; setCoupon({ kind: "IDLE" }); }
+            }}
+            state={coupon}
+            quantity={quantity}
+            onApply={() => { setErrors(withoutCouponError); setMessage(""); void checkCoupon(couponDraft, quantity); }}
+            onRemove={removeCoupon}
+            submitError={errors.couponCode}
+            disabled={pending}
+            inputRef={couponInput}
+          />
+        ) : null}
         {(message || errors.form) && <p role="alert" className="mt-5 rounded-2xl bg-red-50 p-4 text-sm text-red-800">{message || errors.form}</p>}
         <Button type="submit" size="lg" className="mt-7 w-full" disabled={pending}>{pending ? (event ? "Bloqueando seus ingressos..." : "Bloqueando suas vagas...") : (event ? "Garantir meu ingresso" : "Reservar vaga")}</Button>
         <p className="mt-4 text-center text-xs leading-5 text-ink/40">A reserva só será confirmada após a aprovação do pagamento.</p>
       </form>
-      <ReservationSummary session={{ ...session, remainingSpots: spots }} quantity={quantity} event={event} />
+      <ReservationSummary session={{ ...session, remainingSpots: spots }} quantity={quantity} event={event} coupon={couponField ? freshPreview(coupon, quantity) : null} />
     </div>
   );
 }

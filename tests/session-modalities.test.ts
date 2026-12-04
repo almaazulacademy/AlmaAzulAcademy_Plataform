@@ -243,7 +243,7 @@ test("telas: cartão da turma mostra a duração; quadro de turmas só fala em '
   // Agenda e resumo da reserva continuam lendo duração e preço da sessão.
   assert.match(source("components/agenda-sessions.tsx"), /formatExperienceDuration\(session\.durationMinutes\)/);
   assert.match(source("components/reservation/reservation-summary.tsx"), /formatExperienceDuration\(session\.durationMinutes\)/);
-  assert.match(source("components/reservation/reservation-summary.tsx"), /formatPrice\(session\.priceCents \* quantity\)/);
+  assert.match(source("components/reservation/reservation-summary.tsx"), /fullCents=\{session\.priceCents \* quantity\}/);
 });
 
 test("formato de 1 hora não promete banho, prainha nem fotos; o de 1h30 mantém as paradas do roteiro", () => {
