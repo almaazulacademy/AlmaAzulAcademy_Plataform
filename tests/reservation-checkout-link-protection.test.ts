@@ -434,7 +434,7 @@ test("valores: o pedido sai com o total do banco, inclusive com desconto e arred
   const cases = [[15, 3, 5_950], [33, 3, 4_690], [99, 1, 70]] as const;
   for (const [percent, quantity, unit] of cases) {
     const code = `PROT${percent}X${quantity}`;
-    await h.fx.call(`public.admin_create_coupon('c0000000-0000-4000-8000-000000000001'::uuid, $1::text, $2::integer, null, null, null, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`, [code, percent]);
+    await h.fx.call(`public.admin_create_coupon('c0000000-0000-4000-8000-000000000001'::uuid, $1::text, $2::integer, 1, null, null, null, 'ALL_REGULAR', '{}'::uuid[], 'ACTIVE', null)`, [code, percent]);
     const input = await h.request({ quantity });
     const created = await h.fx.rows(`select public.create_pre_reservation_with_coupon($1::uuid, $2, $3, $4, $5, $6::integer, '', $7::uuid, $8::text) as r`, [input.sessionId, input.fullName, input.cpf, input.phone, input.email, quantity, input.idempotencyKey, code]).catch((error: Error) => error);
     if (unit < 100) {

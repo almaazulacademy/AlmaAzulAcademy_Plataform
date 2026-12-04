@@ -18,6 +18,9 @@ import {
 } from "@/lib/admin/coupons";
 import {
   COUPON_CODE_MAX_LENGTH,
+  COUPON_MIN_QUANTITY_DEFAULT,
+  COUPON_MIN_QUANTITY_MAX,
+  COUPON_MIN_QUANTITY_MIN,
   COUPON_PERCENT_MAX,
   COUPON_PERCENT_MIN,
   discountedUnitPriceCents,
@@ -45,7 +48,7 @@ function FieldError({ message }: { message?: string }) {
  *
  * Valida no navegador com as mesmas regras do servidor (`lib/coupons/rules.ts`)
  * só para dar a mensagem por campo; quem decide é a rota e, depois dela, o
- * banco. Num cupom já utilizado, código, percentual e aplicabilidade aparecem
+ * banco. Num cupom já utilizado, código, percentual, mínimo de participantes e aplicabilidade aparecem
  * bloqueados com a explicação; datas, limite e descrição seguem editáveis. O
  * status não muda por aqui: é o botão Ativar/Desativar, com auditoria própria.
  */
@@ -57,6 +60,7 @@ export function CouponForm({ mode, experiences, coupon }: { mode: "create" | "ed
 
   const [code, setCode] = useState(coupon?.code ?? "");
   const [percentOff, setPercentOff] = useState(coupon ? String(coupon.percentOff) : "");
+  const [minQuantity, setMinQuantity] = useState(String(coupon?.minQuantity ?? COUPON_MIN_QUANTITY_DEFAULT));
   const [validFrom, setValidFrom] = useState(coupon?.validFrom ?? "");
   const [validUntil, setValidUntil] = useState(coupon?.validUntil ?? "");
   const [limitMode, setLimitMode] = useState<"UNLIMITED" | "CUSTOM">(coupon?.maxUses ? "CUSTOM" : "UNLIMITED");
@@ -113,6 +117,7 @@ export function CouponForm({ mode, experiences, coupon }: { mode: "create" | "ed
     const payload = {
       code,
       percentOff: percentOff.trim() === "" ? Number.NaN : Number(percentOff),
+      minQuantity: minQuantity.trim() === "" ? Number.NaN : Number(minQuantity),
       validFrom: validFrom || null,
       validUntil: validUntil || null,
       maxUses: limitMode === "CUSTOM" ? (maxUses.trim() === "" ? Number.NaN : Number(maxUses)) : null,
@@ -171,7 +176,7 @@ export function CouponForm({ mode, experiences, coupon }: { mode: "create" | "ed
           <div className="text-sm leading-6 text-sky-950">
             <p className="font-semibold">Este cupom já foi utilizado.</p>
             <p className="mt-1 text-sky-900/80">
-              Código, percentual e experiências elegíveis ficam bloqueados para preservar o que foi cobrado e o histórico financeiro.
+              Código, percentual, mínimo de participantes e experiências elegíveis ficam bloqueados para preservar o que foi cobrado e o histórico financeiro.
               Datas, limite e descrição continuam editáveis{countedUses > 0 ? `; o limite ${limitRule}` : ""}.
             </p>
           </div>
@@ -214,6 +219,28 @@ export function CouponForm({ mode, experiences, coupon }: { mode: "create" | "ed
             />
             {lockedNote ?? <span className="mt-1.5 block text-xs text-ink/45">{example ?? `De ${COUPON_PERCENT_MIN}% a ${COUPON_PERCENT_MAX}%, aplicado por participante.`}</span>}
             <FieldError message={errorOf("percentOff")} />
+          </label>
+          <label>
+            <span className={labelClass}>Mínimo de participantes por reserva</span>
+            <input
+              type="number"
+              inputMode="numeric"
+              min={COUPON_MIN_QUANTITY_MIN}
+              max={COUPON_MIN_QUANTITY_MAX}
+              step={1}
+              value={minQuantity}
+              onChange={(event) => { touch("minQuantity"); setMinQuantity(event.target.value); }}
+              className={fieldClass}
+              disabled={locked}
+              aria-invalid={Boolean(errorOf("minQuantity"))}
+              aria-describedby="coupon-min-quantity-help"
+            />
+            {lockedNote ?? (
+              <span id="coupon-min-quantity-help" className="mt-1.5 block text-xs text-ink/45">
+                O cupom só vale para reservas com pelo menos este número de pessoas; atingido o mínimo, o desconto vale para todas. 1 = sem mínimo. De {COUPON_MIN_QUANTITY_MIN} a {COUPON_MIN_QUANTITY_MAX}.
+              </span>
+            )}
+            <FieldError message={errorOf("minQuantity")} />
           </label>
           <label className="sm:col-span-2">
             <span className={labelClass}>Descrição interna (opcional)</span>

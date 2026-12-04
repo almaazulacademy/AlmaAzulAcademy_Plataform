@@ -58,6 +58,7 @@ export function createCouponAdminData(client: CouponAdminClient) {
     return {
       p_code: input.code,
       p_percent_off: input.percentOff,
+      p_min_quantity: input.minQuantity,
       p_valid_from: input.validFrom,
       p_valid_until: input.validUntil,
       p_max_uses: input.maxUses,
@@ -186,11 +187,12 @@ export async function handleCouponUpdate(data: CouponAdminData, actor: { userId:
     }
     const locked = lockedFieldErrors(current, input);
     if (Object.keys(locked).length) {
-      return { status: 409, body: { message: "Este cupom já foi utilizado: código, percentual e experiências elegíveis não podem mais mudar.", errors: locked } };
+      return { status: 409, body: { message: "Este cupom já foi utilizado: código, percentual, mínimo de participantes e experiências elegíveis não podem mais mudar.", errors: locked } };
     }
     const fields = {
       code: input.code,
       percentOff: input.percentOff,
+      minQuantity: input.minQuantity,
       validFrom: input.validFrom,
       validUntil: input.validUntil,
       maxUses: input.maxUses,

@@ -25,7 +25,7 @@ import {
 } from "@/lib/admin/coupons";
 import { couponAdminData } from "@/lib/admin/coupons-server";
 import { formatAdminDateTime, formatCurrency } from "@/lib/admin/format";
-import { couponOverLimitLabel } from "@/lib/coupons/rules";
+import { couponMinQuantityLabel, couponOverLimitLabel } from "@/lib/coupons/rules";
 import { formatSessionDateTime } from "@/lib/sessions/date-time";
 import { cn } from "@/lib/utils";
 
@@ -81,6 +81,7 @@ export default async function AdminCouponDetailPage({ params, searchParams }: { 
 
   const fields: Array<[string, string]> = [
     ["Desconto", `${coupon.percentOff}% por participante`],
+    ["Mínimo de participantes", couponMinQuantityLabel(coupon.minQuantity)],
     ["Validade", couponValidityLabel(coupon.validFrom, coupon.validUntil)],
     ["Limite de utilizações", couponLimitLabel(coupon.maxUses)],
     ["Aplicabilidade", couponScopeLabel(coupon)],

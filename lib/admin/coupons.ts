@@ -53,6 +53,8 @@ export type AdminCoupon = {
   id: string;
   code: string;
   percentOff: number;
+  /** Participantes mínimos da reserva para o cupom valer; 1 = sem exigência. */
+  minQuantity: number;
   validFrom: string | null;
   validUntil: string | null;
   maxUses: number | null;
@@ -217,6 +219,8 @@ export function parseAdminCoupon(value: unknown): AdminCoupon | null {
     id,
     code,
     percentOff: integer(value.percentOff),
+    // Banco anterior a 202612070001 não devolve o campo: o comportamento dele é o mínimo 1.
+    minQuantity: value.minQuantity === undefined || value.minQuantity === null ? 1 : integer(value.minQuantity),
     validFrom: dateOnly(value.validFrom),
     validUntil: dateOnly(value.validUntil),
     maxUses: nullableInteger(value.maxUses),
@@ -407,9 +411,11 @@ export function validateCouponUpdate(value: unknown): ValidationResult<CouponUpd
   const expectedUpdatedAt = typeof value.expectedUpdatedAt === "string" ? value.expectedUpdatedAt.trim() : "";
   const errors = result.success ? {} : { ...result.errors };
   if (!expectedUpdatedAt) errors.form = "Recarregue a página e tente de novo.";
+  // Na edição o mínimo é obrigatório: um formulário antigo, sem o campo, não pode voltá-lo a 1 em silêncio.
+  if (value.minQuantity === undefined) errors.form = "Recarregue a página e tente de novo.";
   if (!result.success || Object.keys(errors).length) return { success: false, errors };
-  const { code, percentOff, validFrom, validUntil, maxUses, scope, experienceIds, description } = result.data;
-  return { success: true, data: { code, percentOff, validFrom, validUntil, maxUses, scope, experienceIds, description, expectedUpdatedAt } };
+  const { code, percentOff, minQuantity, validFrom, validUntil, maxUses, scope, experienceIds, description } = result.data;
+  return { success: true, data: { code, percentOff, minQuantity, validFrom, validUntil, maxUses, scope, experienceIds, description, expectedUpdatedAt } };
 }
 
 function sameIds(a: string[], b: string[]) {
@@ -422,12 +428,13 @@ function sameIds(a: string[], b: string[]) {
  * Campos que o pedido tenta mudar num cupom já utilizado. O banco recusa do
  * mesmo jeito (`COUPON_LOCKED_FIELDS`); aqui a recusa sai campo a campo.
  */
-export function lockedFieldErrors(current: AdminCoupon, input: Pick<CouponAdminInput, "code" | "percentOff" | "scope" | "experienceIds">) {
+export function lockedFieldErrors(current: AdminCoupon, input: Pick<CouponAdminInput, "code" | "percentOff" | "minQuantity" | "scope" | "experienceIds">) {
   if (!current.locked) return {};
   const errors: Record<string, string> = {};
   const why = "bloqueado depois da primeira utilização";
   if (input.code !== current.code) errors.code = `Código ${why}.`;
   if (input.percentOff !== current.percentOff) errors.percentOff = `Percentual ${why}.`;
+  if (input.minQuantity !== current.minQuantity) errors.minQuantity = `Mínimo de participantes ${why}.`;
   if (input.scope !== current.scope || !sameIds(input.experienceIds, current.experiences.map((item) => item.id))) {
     errors.experienceIds = `Experiências elegíveis ${why}.`;
   }

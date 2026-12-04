@@ -1,5 +1,11 @@
 # Changelog
 
+## Cupons — mínimo de participantes por reserva (Etapa 1)
+
+- **Migration `202612070001` (não aplicada):** cada cupom ganha "Mínimo de participantes por reserva", de 1 a 20, padrão 1 (sem mínimo). Abaixo do mínimo o cupom não se aplica; a partir dele o desconto vale para todos (10% a partir de 2: 2 × R$ 70,00 = R$ 126,00). O banco confere na prévia e de novo na pré-reserva, sob a trava do cupom.
+- O mínimo trava depois do primeiro uso, como o percentual, e entra na auditoria de criação e edição. Cupons existentes ficam com 1; usos, reservas e pagamentos não mudam.
+- Painel: campo novo em criar e editar, bloqueado depois do primeiro uso, e linha no detalhe. Nada muda no checkout público, nos links da InfinitePay nem em `COUPONS_CHECKOUT_ENABLED`. Preflight, postcheck, rollback e ordem de publicação em [docs/discount-coupons.md](docs/discount-coupons.md#aplicação-em-produção).
+
 ## Pagamentos — estornos auditáveis no painel (Correção B)
 
 - **Migration `202612060001` (não aplicada, depende da Correção A):** o admin principal registra estornos feitos no app da InfinitePay (valor, data, motivo, comprovante, transação), inclusive parciais, num histórico só de acréscimo com anulação auditada e sem duplicidade.

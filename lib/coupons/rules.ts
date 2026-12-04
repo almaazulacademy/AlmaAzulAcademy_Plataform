@@ -1,8 +1,9 @@
 /**
  * Regras dos cupons de desconto que o servidor e as telas compartilham.
  *
- * Quem decide é o banco (`202611020001_discount_coupons.sql`): validade,
- * elegibilidade, limite de usos, valor mínimo e o desconto gravado na reserva.
+ * Quem decide é o banco (`202611020001_discount_coupons.sql` e
+ * `202612070001_coupon_min_quantity.sql`): validade, elegibilidade, mínimo de
+ * participantes, limite de usos, valor mínimo e o desconto gravado na reserva.
  * Este módulo espelha o cálculo para a prévia e as telas, normaliza o que se
  * digita e traduz os símbolos do banco em mensagens. Nunca é a fonte do valor
  * cobrado.
@@ -16,6 +17,14 @@ export const COUPON_PERCENT_MIN = 1;
 /** Sem 100% na primeira versão: a InfinitePay não cobra valor zero. Cortesia segue pela confirmação manual. */
 export const COUPON_PERCENT_MAX = 99;
 export const COUPON_CODE_MAX_LENGTH = 32;
+/**
+ * Mínimo de participantes da própria reserva para o cupom valer (nunca de
+ * compras somadas). Padrão 1 = sem exigência; o teto acompanha o máximo de
+ * participantes por reserva. Conferido de novo no banco (`202612070001`).
+ */
+export const COUPON_MIN_QUANTITY_MIN = 1;
+export const COUPON_MIN_QUANTITY_MAX = 20;
+export const COUPON_MIN_QUANTITY_DEFAULT = 1;
 const COUPON_CODE_PATTERN = /^[A-Z0-9-]{3,32}$/;
 
 export const COUPON_SCOPES = ["ALL_REGULAR", "SELECTED"] as const;
@@ -96,6 +105,7 @@ export const COUPON_REJECTIONS = [
   "COUPON_NOT_ELIGIBLE",
   "COUPON_BELOW_MIN_CHARGE",
   "COUPON_UNAVAILABLE",
+  "COUPON_MIN_QUANTITY",
 ] as const;
 export type CouponRejection = (typeof COUPON_REJECTIONS)[number];
 
@@ -108,6 +118,7 @@ const REJECTION_MESSAGES: Record<CouponRejection, string> = {
   COUPON_NOT_ELIGIBLE: "Cupom não disponível para esta experiência.",
   COUPON_BELOW_MIN_CHARGE: "Com este cupom, o valor fica abaixo do mínimo aceito para pagamento.",
   COUPON_UNAVAILABLE: "Cupons indisponíveis no momento.",
+  COUPON_MIN_QUANTITY: "Este cupom exige mais participantes nesta reserva.",
 };
 
 /** O símbolo de recusa contido numa mensagem de erro do banco, ou null. */
@@ -116,8 +127,20 @@ export function couponRejection(message: string | null | undefined): CouponRejec
   return COUPON_REJECTIONS.find((code) => new RegExp(`\\b${code}\\b`).test(message)) ?? null;
 }
 
-export function couponRejectionMessage(reason: CouponRejection) {
+/**
+ * Mensagem ao cliente. Para o mínimo de participantes, com o número quando a
+ * prévia o informa (`minQuantity`).
+ */
+export function couponRejectionMessage(reason: CouponRejection, minQuantity?: number | null) {
+  if (reason === "COUPON_MIN_QUANTITY" && Number.isInteger(minQuantity) && (minQuantity as number) > 1) {
+    return `Este cupom vale para reservas com pelo menos ${minQuantity} participantes.`;
+  }
   return REJECTION_MESSAGES[reason];
+}
+
+/** "Sem mínimo" ou "A partir de N participantes por reserva". */
+export function couponMinQuantityLabel(minQuantity: number) {
+  return minQuantity > 1 ? `A partir de ${minQuantity} participantes por reserva` : "Sem mínimo de participantes";
 }
 
 /** Erros das RPCs do painel, na forma em que o banco os devolve. */
@@ -128,13 +151,14 @@ const ADMIN_ERROR_MESSAGES: Record<string, { status: number; message: string; fi
   coupons_code_key: { status: 409, message: "Já existe um cupom com este código.", field: "code" },
   COUPON_INVALID_CODE: { status: 400, message: "Use de 3 a 32 caracteres: letras, números e hífen.", field: "code" },
   COUPON_INVALID_PERCENT: { status: 400, message: `O desconto deve ficar entre ${COUPON_PERCENT_MIN}% e ${COUPON_PERCENT_MAX}%.`, field: "percentOff" },
+  COUPON_INVALID_MIN_QUANTITY: { status: 400, message: `O mínimo de participantes deve ficar entre ${COUPON_MIN_QUANTITY_MIN} e ${COUPON_MIN_QUANTITY_MAX}.`, field: "minQuantity" },
   COUPON_INVALID_VALIDITY: { status: 400, message: "A data de término não pode ser anterior à de início.", field: "validUntil" },
   COUPON_INVALID_LIMIT: { status: 400, message: "O limite deve ser de pelo menos 1 utilização.", field: "maxUses" },
   COUPON_INVALID_SCOPE: { status: 400, message: "Escolha a aplicabilidade do cupom.", field: "scope" },
   COUPON_INVALID_EXPERIENCES: { status: 400, message: "Selecione ao menos uma experiência válida.", field: "experienceIds" },
   COUPON_INVALID_STATUS: { status: 400, message: "Status inválido.", field: "status" },
   COUPON_INVALID_DESCRIPTION: { status: 400, message: "A descrição aceita até 500 caracteres.", field: "description" },
-  COUPON_LOCKED_FIELDS: { status: 409, message: "Este cupom já foi utilizado: código, percentual e aplicabilidade não podem mais mudar." },
+  COUPON_LOCKED_FIELDS: { status: 409, message: "Este cupom já foi utilizado: código, percentual, mínimo de participantes e aplicabilidade não podem mais mudar." },
   COUPON_STALE: { status: 409, message: "Este cupom foi alterado por outra pessoa enquanto você editava. Nada foi salvo: carregue a versão atual e refaça a alteração." },
   COUPON_LIMIT_BELOW_USAGE: { status: 409, message: "O limite não pode ser reduzido abaixo das utilizações já reservadas ou confirmadas.", field: "maxUses" },
   COUPON_NOT_FOUND: { status: 404, message: "Cupom não encontrado." },
@@ -152,6 +176,7 @@ export function couponAdminError(message: string | null | undefined) {
 export type CouponAdminInput = {
   code: string;
   percentOff: number;
+  minQuantity: number;
   validFrom: string | null;
   validUntil: string | null;
   maxUses: number | null;
@@ -192,6 +217,13 @@ export function validateCouponAdminInput(value: unknown): ValidationResult<Coupo
     errors.percentOff = ADMIN_ERROR_MESSAGES.COUPON_INVALID_PERCENT.message;
   }
 
+  // Ausente = padrão 1. Presente, precisa ser inteiro de 1 a 20: texto, fração ou fora da faixa é recusado.
+  const minQuantity = value.minQuantity === undefined ? COUPON_MIN_QUANTITY_DEFAULT
+    : typeof value.minQuantity === "number" ? value.minQuantity : Number.NaN;
+  if (!Number.isInteger(minQuantity) || minQuantity < COUPON_MIN_QUANTITY_MIN || minQuantity > COUPON_MIN_QUANTITY_MAX) {
+    errors.minQuantity = ADMIN_ERROR_MESSAGES.COUPON_INVALID_MIN_QUANTITY.message;
+  }
+
   const from = optionalDate(value.validFrom);
   const until = optionalDate(value.validUntil);
   if (!from.ok) errors.validFrom = "Data de início inválida.";
@@ -230,6 +262,7 @@ export function validateCouponAdminInput(value: unknown): ValidationResult<Coupo
         data: {
           code,
           percentOff,
+          minQuantity,
           validFrom: from.ok ? from.value : null,
           validUntil: until.ok ? until.value : null,
           maxUses,
