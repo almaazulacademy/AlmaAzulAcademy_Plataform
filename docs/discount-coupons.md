@@ -2,7 +2,7 @@
 
 [README](../README.md) · [Pagamentos](payments.md) · [Banco](database.md) · [Stand-by](reservation-standby.md) · [Eventos especiais](special-events.md)
 
-**Estado (05/12/2026):** migration da fase 2 aplicada em produção em 13/11/2026; fase 3 (painel) na `main`, com `202612010001_coupon_update_guard.sql` aplicada e `COUPONS_ADMIN_ENABLED=true` só em Production desde 01/12/2026. **Etapa 1 (mínimo de participantes) em produção desde 04/12/2026**: `202612070001_coupon_min_quantity.sql` aplicada por volta das 14:23 (postcheck OK) e #88 mergeado (`cff81d4`). **Etapa 2 (checkout protegido com cupom) em produção desde 04/12/2026**: `202612080001_reservation_checkout_coupons.sql` aplicada por volta das 15:02 (postcheck OK) e #89 mergeado (`228b17f`). **Etapa 3 (campo no formulário público) e Etapa 3.1 (valor conferido, migration `202612090001` não aplicada): PR draft #90.** `COUPONS_CHECKOUT_ENABLED` ausente (desligada), `coupon_settings.min_charge_cents` nulo e nenhum cupom criado em produção. Com a variável desligada, o formulário público continua sem campo de cupom.
+**Estado (05/12/2026):** migration da fase 2 aplicada em produção em 13/11/2026; fase 3 (painel) na `main`, com `202612010001_coupon_update_guard.sql` aplicada e `COUPONS_ADMIN_ENABLED=true` só em Production desde 01/12/2026. **Etapa 1 (mínimo de participantes) em produção desde 04/12/2026**: `202612070001_coupon_min_quantity.sql` aplicada por volta das 14:23 (postcheck OK) e #88 mergeado (`cff81d4`). **Etapa 2 (checkout protegido com cupom) em produção desde 04/12/2026**: `202612080001_reservation_checkout_coupons.sql` aplicada por volta das 15:02 (postcheck OK) e #89 mergeado (`228b17f`). **Etapa 3 (campo no formulário público) e Etapa 3.1 (valor conferido): PR #90.** A migration `202612090001_reservation_checkout_expected_total.sql` foi aplicada em produção em 05/12/2026, às 13:10 BRT (postcheck OK; só as 4 funções previstas mudaram, nenhuma linha de dados). `COUPONS_CHECKOUT_ENABLED` ausente (desligada), `coupon_settings.min_charge_cents` nulo e nenhum cupom criado em produção. Com a variável desligada, o formulário público continua sem campo de cupom.
 
 | Fase | Conteúdo | Estado |
 | --- | --- | --- |
@@ -12,7 +12,7 @@
 | Etapa 1 | Mínimo de participantes por reserva (`202612070001`) | Em produção desde 04/12/2026 (#88, `cff81d4`) |
 | Etapa 2 | Checkout protegido com cupom (`202612080001`): servidor e banco, sem campo público | Em produção desde 04/12/2026 (#89, `228b17f`); `COUPONS_CHECKOUT_ENABLED` desligada |
 | Etapa 3 | Campo público no formulário (prévia, aplicação, remoção), sem migration | PR draft #90; `COUPONS_CHECKOUT_ENABLED` desligada |
-| Etapa 3.1 | Valor conferido no checkout (`202612090001`, A3) | No PR draft #90; migration não aplicada |
+| Etapa 3.1 | Valor conferido no checkout (`202612090001`, A3) | PR #90; migration aplicada em produção em 05/12/2026 |
 | 5b | Relatórios (detalhe da reserva, lista, métricas) | Pendente |
 | 6 | Homologação e ativação | Pendente |
 
@@ -240,7 +240,7 @@ Contingência: `update public.coupon_settings set min_charge_cents = null, updat
 
 **Fase 2: aplicada em 13/11/2026.** O roteiro abaixo fica como registro.
 
-**Valor conferido no checkout (`202612090001_reservation_checkout_expected_total.sql`): não aplicada.** Só funções: cria `reservation_checkout_begin_checked` (interna, sem permissão) e `begin_reservation_checkout_with_coupon_v2` (só `service_role`) troca o corpo de `begin_reservation_checkout_with_coupon` (mesma assinatura e permissões; passa a só retomar) e revoga de `service_role` o `execute` de `create_pre_reservation_with_coupon`. Nenhuma tabela, coluna ou linha muda; as funções sem cupom não são tocadas.
+**Valor conferido no checkout (`202612090001_reservation_checkout_expected_total.sql`): aplicada em produção em 05/12/2026, 13:10 BRT** (preflight e postcheck OK). Só funções: cria `reservation_checkout_begin_checked` (interna, sem permissão) e `begin_reservation_checkout_with_coupon_v2` (só `service_role`) troca o corpo de `begin_reservation_checkout_with_coupon` (mesma assinatura e permissões; passa a só retomar) e revoga de `service_role` o `execute` de `create_pre_reservation_with_coupon`. Nenhuma tabela, coluna ou linha muda; as funções sem cupom não são tocadas.
 
 1. `supabase/diagnostics/reservation_checkout_expected_total_preflight.sql` → `RESERVATION_CHECKOUT_EXPECTED_TOTAL_PREFLIGHT_OK` OK (hash das 8 funções iguais ao repositório; as duas novas ausentes). Guardar impressões e `ASSINATURA_DAS_OUTRAS_FUNCOES`.
 2. A migration em `begin;` + `set local lock_timeout = '5s';` … `commit;`. Só precisa da trava das três funções; não trava tabelas.
