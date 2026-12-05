@@ -809,7 +809,8 @@ test("a fase 3 só cria a função de edição, não liga variável e não toca 
   const withCoupons = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((file) => file.endsWith(".sql") && /coupon/i.test(source(`supabase/migrations/${file}`)));
   // 202612070001 é a etapa do mínimo de participantes (tem os próprios testes em discount-coupons-min-quantity.test.ts).
   // 202612090001 é a Etapa 3.1 (valor esperado no checkout; testes em reservation-checkout-expected-total.test.ts).
-  assert.deepEqual(withCoupons.sort(), ["202611020001_discount_coupons.sql", "202612010001_coupon_update_guard.sql", "202612070001_coupon_min_quantity.sql", "202612080001_reservation_checkout_coupons.sql", "202612090001_reservation_checkout_expected_total.sql"]);
+  // 202612100001 é o limite de tentativas de cupom (testes em coupon-rate-limit.test.ts).
+  assert.deepEqual(withCoupons.sort(), ["202611020001_discount_coupons.sql", "202612010001_coupon_update_guard.sql", "202612070001_coupon_min_quantity.sql", "202612080001_reservation_checkout_coupons.sql", "202612090001_reservation_checkout_expected_total.sql", "202612100001_coupon_attempt_throttle.sql"]);
   const guard = source("supabase/migrations/202612010001_coupon_update_guard.sql").replace(/--[^\n]*/g, "");
   assert.equal(guard.match(/\bcreate\b/gi)?.length, 1);
   assert.doesNotMatch(guard, /\b(alter|drop|insert|delete|truncate|trigger)\b|update public\./i);

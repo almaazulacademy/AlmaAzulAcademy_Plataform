@@ -273,6 +273,8 @@ server.listen(API_PORT, "127.0.0.1", () => {
       PATH: process.env.PATH ?? "",
       HOME: process.env.HOME ?? "",
       NODE_ENV: command[0] === "dev" ? "development" : "production",
+      // Limite de cupom: fora da Vercel, um balde local só porque este processo pediu.
+      COUPON_RATE_LIMIT_LOCAL_BUCKET: "1",
       NEXT_TELEMETRY_DISABLED: "1",
       NEXT_PUBLIC_SUPABASE_URL: `http://127.0.0.1:${API_PORT}`,
       NEXT_PUBLIC_SUPABASE_ANON_KEY: ANON_KEY,
