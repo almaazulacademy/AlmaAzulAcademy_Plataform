@@ -360,13 +360,15 @@ test("permissões: v2 só para service_role; a interna para ninguém; anon e aut
             has_function_privilege('authenticated', p.oid, 'execute') as authenticated,
             has_function_privilege('service_role', p.oid, 'execute') as service
      from pg_proc p join pg_namespace n on n.oid = p.pronamespace
-     where n.nspname = 'public' and p.proname in ('reservation_checkout_begin_checked', 'begin_reservation_checkout_with_coupon_v2', 'begin_reservation_checkout_with_coupon', 'begin_reservation_checkout', 'reservation_checkout_begin')
+     where n.nspname = 'public' and p.proname in ('reservation_checkout_begin_checked', 'begin_reservation_checkout_with_coupon_v2', 'begin_reservation_checkout_with_coupon', 'begin_reservation_checkout', 'reservation_checkout_begin', 'create_pre_reservation_with_coupon')
      order by p.proname`,
   );
   assert.deepEqual(rows.map((row) => [row.proname, row.anon, row.authenticated, row.service]), [
     ["begin_reservation_checkout", false, false, true],
     ["begin_reservation_checkout_with_coupon", false, false, true],
     ["begin_reservation_checkout_with_coupon_v2", false, false, true],
+    // Defesa em profundidade: a pré-reserva com cupom só roda dentro do checkout conferido.
+    ["create_pre_reservation_with_coupon", false, false, false],
     ["reservation_checkout_begin", false, false, false],
     ["reservation_checkout_begin_checked", false, false, false],
   ]);
@@ -521,6 +523,8 @@ test("preflight, postcheck, migration repetida e rollback: nada gravado muda; a 
   for (const key of ["ASSINATURA_DAS_OUTRAS_FUNCOES", "IMPRESSAO_DAS_RESERVAS", "IMPRESSAO_DAS_TENTATIVAS", "IMPRESSAO_DOS_CUPONS", "IMPRESSAO_DOS_USOS", "CUPONS_E_USOS"]) {
     assert.equal(after.get(key)?.result, before.get(key)?.result, key);
   }
+  assert.equal(before.get("PRE_RESERVA_COM_CUPOM_CHAMAVEL_PELO_SERVIDOR")?.result, "true");
+  assert.equal(after.get("PRE_RESERVA_COM_CUPOM_SO_PELO_CHECKOUT")?.status, "OK");
   assert.equal((await check(PRE)).get("FUNCOES_ESPERADAS")?.status, "FALHOU");
   assert.equal((await check(PRE)).get("FUNCOES_NOVAS_AINDA_AUSENTES")?.status, "ATENCAO");
   // A reserva criada antes continua retomável pela assinatura antiga (código publicado hoje) e pela v2 sem valor.
@@ -532,7 +536,7 @@ test("preflight, postcheck, migration repetida e rollback: nada gravado muda; a 
   const back = await check(PRE);
   assert.equal(back.get("RESERVATION_CHECKOUT_EXPECTED_TOTAL_PREFLIGHT_OK")?.status, "OK", JSON.stringify([...back.values()]));
   assert.equal(back.get("FUNCOES_NOVAS_AINDA_AUSENTES")?.status, "OK");
-  for (const key of ["ASSINATURA_DAS_OUTRAS_FUNCOES", "IMPRESSAO_DAS_RESERVAS", "IMPRESSAO_DOS_USOS"]) {
+  for (const key of ["ASSINATURA_DAS_OUTRAS_FUNCOES", "IMPRESSAO_DAS_RESERVAS", "IMPRESSAO_DOS_USOS", "PRE_RESERVA_COM_CUPOM_CHAMAVEL_PELO_SERVIDOR"]) {
     assert.equal(back.get(key)?.result, before.get(key)?.result, key);
   }
   await applyMigration(other, NAME);

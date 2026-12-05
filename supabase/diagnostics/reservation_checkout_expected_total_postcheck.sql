@@ -29,6 +29,13 @@ with expected(sig, hash, server) as (
                                     and has_function_privilege('service_role', oid, 'execute') = server) from current_state where oid is not null)
                    and (select count(*) from current_state where oid is not null) = 5 then 'OK' else 'FALHOU' end
   union all
+  select 'PRE_RESERVA_COM_CUPOM_SO_PELO_CHECKOUT',
+         (select 'anon ' || has_function_privilege('anon', p, 'execute') || ', authenticated ' || has_function_privilege('authenticated', p, 'execute')
+                 || ', service_role ' || has_function_privilege('service_role', p, 'execute')
+          from to_regprocedure('public.create_pre_reservation_with_coupon(uuid,text,text,text,text,integer,text,uuid,text)') p),
+         case when (select not has_function_privilege('anon', p, 'execute') and not has_function_privilege('authenticated', p, 'execute') and not has_function_privilege('service_role', p, 'execute')
+                    from to_regprocedure('public.create_pre_reservation_with_coupon(uuid,text,text,text,text,integer,text,uuid,text)') p) then 'OK' else 'FALHOU' end
+  union all
   select 'UMA_ASSINATURA_POR_NOME',
          (select count(*)::text from pg_proc p where p.pronamespace = 'public'::regnamespace
             and p.proname in ('begin_reservation_checkout', 'reservation_checkout_begin', 'begin_reservation_checkout_with_coupon', 'begin_reservation_checkout_with_coupon_v2', 'reservation_checkout_begin_checked')) || ' função(ões) com esses nomes',

@@ -27,6 +27,8 @@
 --   publicado hoje traduz para "cupom indisponível, nada foi criado". Uma chave
 --   que já tem reserva continua sendo retomada como foi gravada. Assim, omitir
 --   o valor esperado nunca abre um caminho sem a proteção.
+-- * `create_pre_reservation_with_coupon` perde o `execute` de service_role
+--   (nenhum código a chama direto); continua rodando dentro das funções acima.
 --
 -- Sem cupom nada muda: `begin_reservation_checkout` e
 -- `reservation_checkout_begin` não são tocadas (nem o corpo, nem as
@@ -197,3 +199,7 @@ revoke all on function public.reservation_checkout_begin_checked(uuid, text, tex
 revoke all on function public.begin_reservation_checkout_with_coupon_v2(uuid, text, text, text, text, integer, text, uuid, text, integer) from public, anon, authenticated;
 grant execute on function public.begin_reservation_checkout_with_coupon_v2(uuid, text, text, text, text, integer, text, uuid, text, integer) to service_role;
 -- `begin_reservation_checkout_with_coupon` mantém as permissões (create or replace não as altera).
+-- Defesa em profundidade: a pré-reserva com cupom deixa de ser chamável direto pelo
+-- servidor (nenhum código a chama; só as funções acima, como dono). Sem isso, uma
+-- chamada direta criaria reserva com desconto sem conferir o valor visto.
+revoke execute on function public.create_pre_reservation_with_coupon(uuid, text, text, text, text, integer, text, uuid, text) from service_role;

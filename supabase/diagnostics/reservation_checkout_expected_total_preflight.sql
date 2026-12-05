@@ -32,6 +32,10 @@ with expected(sig, hash) as (
          case when exists (select 1 from pg_proc p where p.pronamespace = 'public'::regnamespace
             and p.proname in ('reservation_checkout_begin_checked', 'begin_reservation_checkout_with_coupon_v2')) then 'ATENCAO' else 'OK' end
   union all
+  select 'PRE_RESERVA_COM_CUPOM_CHAMAVEL_PELO_SERVIDOR',
+         (select has_function_privilege('service_role', to_regprocedure('public.create_pre_reservation_with_coupon(uuid,text,text,text,text,integer,text,uuid,text)'), 'execute')::text),
+         'OK'
+  union all
   select 'CHECKOUTS_EM_CURSO',
          (select count(*)::text from public.reservation_checkout_attempts where status = 'STARTED' and lease_until > now()) || ' concessão(ões) ativa(s)',
          'OK'
