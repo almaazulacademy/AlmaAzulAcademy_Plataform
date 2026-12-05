@@ -148,11 +148,16 @@ if (!database) {
     const inputs = await Promise.all(pool.map((_, index) => request(sessionId, target.code, 1, index % 2 === 0 ? undefined : 100)));
     const outcomes = await Promise.all(inputs.map((input, index) => startReservationCheckout(input, ports(index))));
     outcomes.forEach((outcome, index) => {
-      if (index % 2 === 1) assert.ok(outcome.kind === "REFUSED" && outcome.code === "CHECKOUT_PRICE_CHANGED", JSON.stringify(outcome));
+      // Manipulado: recusado pela conferência do valor ou, se os honestos esgotaram o cupom
+      // antes, pelo cupom (a trava do cupom vem antes da comparação). Nunca READY.
+      if (index % 2 === 1) assert.ok(outcome.kind === "REFUSED" && (outcome.code === "CHECKOUT_PRICE_CHANGED" || outcome.couponReason === "COUPON_EXHAUSTED"), JSON.stringify(outcome));
       else assert.ok(outcome.kind === "READY" || (outcome.kind === "REFUSED" && outcome.couponReason === "COUPON_EXHAUSTED"), JSON.stringify(outcome));
     });
     const accepted = outcomes.filter((item) => item.kind === "READY").length;
     assert.equal(accepted, 3);
+    const manipulatedKeys = inputs.filter((_, index) => index % 2 === 1).map((input) => input.idempotencyKey);
+    const left = await fx.one(`select count(*) as n from public.reservations where idempotency_key = any($1::uuid[])`, [manipulatedKeys]);
+    assert.equal(Number(left.n), 0, "nenhuma chave manipulada tem reserva");
     const e = await effects(sessionId, target.id);
     assert.deepEqual([e.reservations, e.redemptions], [3, 3], "nenhum manipulado deixou reserva ou uso");
     assertLinksMatchExpected(inputs, outcomes);
