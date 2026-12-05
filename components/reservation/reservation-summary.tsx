@@ -69,7 +69,7 @@ export function ReservationSummary({ session, quantity = 1, event, coupon }: { s
         </p>
         <p className="flex items-center gap-3">
           <Ticket aria-hidden="true" className="size-4 shrink-0 text-sand" />
-          {formatPrice(session.priceCents)} por pessoa
+          {formatPrice(coupon?.originalUnitPriceCents ?? session.priceCents)} por pessoa
         </p>
         <p className="flex items-center gap-3">
           <Users aria-hidden="true" className="size-4 shrink-0 text-sand" />
@@ -129,7 +129,7 @@ function EventSummary({ session, quantity, event, coupon }: { session: BookingSe
       <div className="mt-7 space-y-4 border-t border-white/15 pt-7 text-sm text-white/75">
         <p className="flex items-center gap-3">
           <Ticket aria-hidden="true" className="size-4 shrink-0 text-sand" />
-          {formatPrice(session.priceCents)} por participante
+          {formatPrice(coupon?.originalUnitPriceCents ?? session.priceCents)} por participante
         </p>
         <p className="flex items-center gap-3">
           <Users aria-hidden="true" className="size-4 shrink-0 text-sand" />

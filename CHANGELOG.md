@@ -1,5 +1,11 @@
 # Changelog
 
+## Cupons — valor conferido no checkout (Etapa 3.1, A3)
+
+- **Migration `202612090001` (não aplicada):** nenhum link de pagamento sai com valor diferente do que o cliente viu. O formulário manda o total da prévia (`expectedTotalCents`), que o banco só compara, na mesma transação, com o total que acabou de gravar. Diferente: nada é criado (reserva, vaga, uso, link) e o cliente vê "O valor da sua reserva foi atualizado. Confira o novo total antes de continuar." com o novo total, e precisa confirmar.
+- Chave que já tem reserva mantém o valor gravado: reenvio igual devolve o mesmo link; valor diferente mostra o gravado sem mudar nada. Checkout com cupom sem o valor não cria reserva nova (nem pela função antiga); sem cupom, nada muda.
+- Preflight, postcheck, rollback e ordem de publicação em [docs/discount-coupons.md](docs/discount-coupons.md#valor-conferido-no-checkout-etapa-31-a3).
+
 ## Cupons — campo de desconto no formulário público (Etapa 3)
 
 - **Sem migration.** O formulário de reserva ganha "Tem um cupom de desconto?": o cliente digita o código, clica em Aplicar e vê valor original, percentual, desconto e o novo total antes de reservar. Quem calcula é o banco (`preview_coupon`, pela nova `POST /api/coupons/preview`); o checkout confere tudo de novo e o link da InfinitePay sai com o valor gravado.

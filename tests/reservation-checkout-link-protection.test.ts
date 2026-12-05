@@ -11,11 +11,14 @@ import { linkProtectionEnabled } from "../lib/payments/link-protection.ts";
 import { PaymentProviderError, type CreateCheckoutRequest } from "../lib/payments/payment-provider.ts";
 import { startReservationCheckout, type CheckoutLinkOptions, type CheckoutOrder, type CheckoutOutcome, type CheckoutPorts } from "../lib/reservations/checkout.ts";
 import { checkoutHarness } from "./support/checkout-harness.ts";
+import { formExpected } from "./support/form-expected.ts";
 import { fullDatabase } from "./support/full-database.ts";
 
 const h = await checkoutHarness();
 const on: CheckoutPorts = { ...h.ports, linkProtection: true };
-const run = (input: Parameters<typeof startReservationCheckout>[0], ports: CheckoutPorts = on) => startReservationCheckout(input, ports);
+// Como o formulário: com cupom, o total que a prévia mostrou vai junto (Etapa 3.1).
+const withExpected = formExpected((name, args) => h.admin.client.rpc(name, args));
+const run = async (input: Parameters<typeof startReservationCheckout>[0], ports: CheckoutPorts = on) => startReservationCheckout(await withExpected(input), ports);
 const source = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
 const TIMEOUT = Object.assign(new Error("tempo"), { name: "TimeoutError" });
 const KEY = "inchk_chave_ficticia_de_teste_0123456789";

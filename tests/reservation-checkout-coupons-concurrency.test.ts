@@ -7,6 +7,7 @@ import test, { after } from "node:test";
 
 import { startReservationCheckout, type CheckoutOutcome, type CheckoutPorts, type ReservationRequest } from "../lib/reservations/checkout.ts";
 import { fakeGateway } from "./support/checkout-harness.ts";
+import { formExpected } from "./support/form-expected.ts";
 import { createPgliteAdmin } from "./support/pglite-admin.ts";
 import { realDatabase, realDatabaseUrl } from "./support/real-database.ts";
 import { ADMIN, rescheduleFixtures, type Row } from "./support/reschedule-email-fixtures.ts";
@@ -53,12 +54,15 @@ if (!database) {
   const uses = async (couponId: string) => Number((await fx.one(`select public.coupon_uses($1::uuid) as n`, [couponId])).n);
   const redemptions = async (couponId: string) => Number((await fx.one(`select count(*) as n from public.coupon_redemptions where coupon_id = $1::uuid`, [couponId])).n);
   const reservationsIn = async (sessionId: string) => Number((await fx.one(`select count(*) as n from public.reservations where session_id = $1::uuid`, [sessionId])).n);
+  // Como o formulário: com cupom, o total que a prévia mostrou vai junto (Etapa 3.1).
+  const withExpected = formExpected((name, args) => createPgliteAdmin(setup as never).client.rpc(name, args));
+  const checkout = async (input: ReservationRequest, p: CheckoutPorts) => startReservationCheckout(await withExpected(input), p);
   const readyOnes = (outcomes: CheckoutOutcome[]) => outcomes.filter((item): item is Extract<CheckoutOutcome, { kind: "READY" }> => item.kind === "READY");
 
   test("12 pessoas, cupom de 3 usos, ao mesmo tempo: exatamente 3 links com desconto; 9 recusadas sem reserva", async () => {
     const sessionId = await session();
     const target = await coupon(3);
-    const outcomes = await Promise.all(pool.map(async (_, index) => startReservationCheckout(await request(sessionId, target.code), ports(index))));
+    const outcomes = await Promise.all(pool.map(async (_, index) => checkout(await request(sessionId, target.code), ports(index))));
     const accepted = readyOnes(outcomes);
     assert.equal(accepted.length, 3, JSON.stringify(outcomes));
     for (const item of accepted) assert.deepEqual([item.body.totalCents, item.body.coupon?.totalCents], [6_300, 6_300]);
@@ -73,7 +77,7 @@ if (!database) {
   test("último uso em disputa: 12 pessoas, 1 uso — um link com desconto, nenhum uso a mais", async () => {
     const sessionId = await session();
     const target = await coupon(1);
-    const outcomes = await Promise.all(pool.map(async (_, index) => startReservationCheckout(await request(sessionId, target.code, 2), ports(index))));
+    const outcomes = await Promise.all(pool.map(async (_, index) => checkout(await request(sessionId, target.code, 2), ports(index))));
     assert.equal(readyOnes(outcomes).length, 1);
     assert.equal(readyOnes(outcomes)[0].body.totalCents, 12_600);
     assert.deepEqual([await uses(target.id), await redemptions(target.id), await reservationsIn(sessionId)], [1, 1, 1]);
@@ -83,7 +87,7 @@ if (!database) {
     const sessionId = await session();
     const target = await coupon(5);
     const input = await request(sessionId, target.code, 2);
-    const outcomes = await Promise.all(pool.map((_, index) => startReservationCheckout(input, ports(index))));
+    const outcomes = await Promise.all(pool.map((_, index) => checkout(input, ports(index))));
     const urls = new Set(outcomes.map((item) => item.kind === "READY" ? item.body.checkoutUrl : JSON.stringify(item)));
     assert.equal(urls.size, 1, [...urls].join(" "));
     const row = await fx.one(`select id, total_cents from public.reservations where idempotency_key = $1::uuid`, [input.idempotencyKey]);
@@ -97,7 +101,7 @@ if (!database) {
     const a = await coupon(null), b = await coupon(null);
     const input = await request(sessionId, null, 2);
     const variants = [a.code, b.code, null, a.code, b.code, null];
-    const outcomes = await Promise.all(variants.map((code, index) => startReservationCheckout({ ...input, couponCode: code }, ports(index))));
+    const outcomes = await Promise.all(variants.map((code, index) => checkout({ ...input, couponCode: code }, ports(index))));
     const winners = readyOnes(outcomes);
     assert.ok(winners.length >= 1);
     assert.equal(new Set(winners.map((item) => item.body.reservationId)).size, 1);
@@ -111,7 +115,7 @@ if (!database) {
   test("cupom e vagas disputados juntos, com e sem cupom: sem deadlock, sem passar da capacidade nem do limite", async () => {
     const sessionId = await session(5);
     const target = await coupon(2);
-    const outcomes = await Promise.all(pool.map(async (_, index) => startReservationCheckout(await request(sessionId, index % 2 === 0 ? target.code : null), ports(index))));
+    const outcomes = await Promise.all(pool.map(async (_, index) => checkout(await request(sessionId, index % 2 === 0 ? target.code : null), ports(index))));
     for (const item of outcomes) {
       if (item.kind === "READY") continue;
       const ok = (item.kind === "REFUSED" && item.couponReason === "COUPON_EXHAUSTED") || (item.kind === "CREATION_ERROR" && /INSUFFICIENT_SPOTS/.test(item.message));
@@ -128,7 +132,8 @@ if (!database) {
     const [A, B] = pool;
     await A.query("begin");
     await A.query(
-      `select public.begin_reservation_checkout_with_coupon($1::uuid, 'Cliente Trava', '52999999901', '+5561942999901', 'trava@teste.local', 1, '', $2::uuid, $3)`,
+      // Etapa 3.1: reserva nova com cupom só pela v2, com o total visto (1 × R$ 63,00).
+      `select public.begin_reservation_checkout_with_coupon_v2($1::uuid, 'Cliente Trava', '52999999901', '+5561942999901', 'trava@teste.local', 1, '', $2::uuid, $3, 6300)`,
       [sessionId, crypto.randomUUID(), target.code],
     );
     const raising = B.query(

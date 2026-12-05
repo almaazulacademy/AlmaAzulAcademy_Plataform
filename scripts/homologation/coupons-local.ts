@@ -177,6 +177,8 @@ let sequence = 0;
 async function scenario(input: Record<string, unknown>) {
   const text = (key: string) => String(input[key] ?? "");
   if (input.action === "session") return { sessionId: await fx.makeSession(text("base") === "concha" ? fx.SUNSET_CONCHA.id : fx.IMERSAO.id, { price: Number(input.price ?? 7000), capacity: 60 }) };
+  // Etapa 3.1: muda o preço de uma turma fictícia entre a prévia e o envio.
+  if (input.action === "price") return fx.rows(`update public.sessions set price_cents = $2 where id = $1::uuid returning id, price_cents`, [text("sessionId"), Number(input.price)]);
   if (input.action === "book") {
     sequence += 1;
     const cpf = String(72_000_000_000 + sequence);

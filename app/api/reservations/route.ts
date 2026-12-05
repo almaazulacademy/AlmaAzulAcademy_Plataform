@@ -1,6 +1,6 @@
 import { NextResponse, after } from "next/server";
 
-import { couponFromReservationRequest } from "@/lib/coupons/checkout-request";
+import { couponFromReservationRequest, expectedTotalFromRequest } from "@/lib/coupons/checkout-request";
 import { isCouponsCheckoutEnabled } from "@/lib/coupons/flags";
 import { publicCouponReason } from "@/lib/coupons/rules";
 import { eventBookingRejection, loadSessionBookingRules, type RulesQueryClient } from "@/lib/events/booking";
@@ -106,7 +106,10 @@ export async function POST(request: Request) {
   if (!coupon.ok) {
     return NextResponse.json({ message: coupon.message, code: coupon.code, errors: { [coupon.field]: coupon.message } }, { status: coupon.status });
   }
-  const input = { ...validation.data, ...(coupon.code ? { couponCode: coupon.code } : {}) };
+  // Com cupom, o total que a tela mostrou vai junto, só para o banco conferir. Sem cupom, nada muda.
+  const expected = coupon.code ? expectedTotalFromRequest(body) : { ok: true as const, value: null };
+  if (!expected.ok) return NextResponse.json({ message: expected.message, code: expected.code }, { status: expected.status });
+  const input = { ...validation.data, ...(coupon.code ? { couponCode: coupon.code, expectedTotalCents: expected.value } : {}) };
 
   // Evento especial: a venda só existe com EVENT_BOOKING_OPEN, e o pedido
   // respeita o máximo de participantes do evento. Decidido aqui, no servidor,
@@ -169,7 +172,7 @@ export async function POST(request: Request) {
     );
   }
   if (outcome.kind === "REFUSED") {
-    const { status, message, code, retry, couponReason, minQuantity } = outcome;
+    const { status, message, code, retry, couponReason, minQuantity, reservationExists, preview } = outcome;
     // Motivo exato só no log (inativo aparece ao cliente como inválido); nunca o código do cupom.
     if (couponReason) console.info("[coupons] checkout_rejected", couponReason);
     return NextResponse.json({
@@ -177,6 +180,8 @@ export async function POST(request: Request) {
       // Recusa do cupom: nada foi criado; o motivo e o mínimo exigido ajudam a tela.
       ...(couponReason ? { couponReason: publicCouponReason(couponReason), errors: { couponCode: message } } : {}),
       ...(minQuantity !== undefined ? { minQuantity } : {}),
+      // Valor atualizado: a prévia de agora (ou o valor já gravado) para o cliente conferir.
+      ...(code === "CHECKOUT_PRICE_CHANGED" ? { existing: reservationExists === true, preview: preview ?? null } : {}),
     }, { status });
   }
 

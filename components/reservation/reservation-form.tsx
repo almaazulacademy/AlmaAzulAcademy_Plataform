@@ -10,7 +10,7 @@ import { ReservationSummary } from "@/components/reservation/reservation-summary
 import { Button } from "@/components/ui/button";
 import { WaitlistJoinLink } from "@/components/waitlist/join-link";
 import { SoldOutNotice } from "@/components/waitlist/sold-out-notice";
-import { ATTEMPT_MESSAGES, ATTEMPT_TTL_MS, attemptStorageKey, classifyAttempt, codeToRecheck, COUPON_FORM_MESSAGES, couponSubmission, freshPreview, parseStoredAttempt, stateAfterCheckoutRefusal, stateFromPreview, storedAfterOutcome, type CouponFieldState, type StoredAttempt } from "@/lib/coupons/form-state";
+import { ATTEMPT_MESSAGES, ATTEMPT_TTL_MS, attemptStorageKey, classifyAttempt, codeToRecheck, COUPON_FORM_MESSAGES, couponSubmission, expectedTotalFor, freshPreview, parseStoredAttempt, stateAfterCheckoutRefusal, stateAfterPriceChange, stateFromPreview, storedAfterOutcome, type CouponFieldState, type StoredAttempt } from "@/lib/coupons/form-state";
 import { normalizeCouponCode } from "@/lib/coupons/rules";
 import { eventQuantityLimit, type EventBookingContext } from "@/lib/events/booking";
 import type { BookingSession } from "@/lib/reservations/types";
@@ -68,6 +68,8 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
   const [pending, setPending] = useState(false);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [message, setMessage] = useState("");
+  // Aviso de valor atualizado: informativo, não é erro.
+  const [priceNotice, setPriceNotice] = useState(false);
   const [created, setCreated] = useState<CreatedReservation | null>(null);
   const [idempotencyKey, setIdempotencyKey] = useState(() => crypto.randomUUID());
   const [couponOpen, setCouponOpen] = useState(false);
@@ -77,7 +79,9 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
   const couponInput = useRef<HTMLInputElement>(null);
   // Tentativa sem resposta segura (UNCERTAIN) ou já paga (PAID): o formulário
   // trava e só reenvia exatamente o pedido anterior, com a mesma chave.
-  const [attemptState, setAttemptState] = useState<"IDLE" | "UNCERTAIN" | "PAID">("IDLE");
+  // CONFIRM: a reserva desta chave existe com outro valor; o cliente confere o
+  // valor gravado e confirma, com a mesma chave e os mesmos dados.
+  const [attemptState, setAttemptState] = useState<"IDLE" | "UNCERTAIN" | "CONFIRM" | "PAID">("IDLE");
   const attemptStateRef = useRef(attemptState);
   attemptStateRef.current = attemptState;
   const lastPayload = useRef<Record<string, unknown> | null>(null);
@@ -150,10 +154,11 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
     event.preventDefault();
     // Duplo clique e envio repetido: um pedido por vez.
     if (submitting.current || attemptState === "PAID") return;
-    const retrying = attemptState === "UNCERTAIN" && lastPayload.current !== null;
+    const retrying = (attemptState === "UNCERTAIN" || attemptState === "CONFIRM") && lastPayload.current !== null;
     let payload: Record<string, unknown>;
     if (retrying) {
       // Resultado incerto: exatamente o mesmo pedido, com a mesma chave.
+      // Confirmação de valor: o mesmo pedido, com o total que o cliente acabou de conferir.
       payload = lastPayload.current as Record<string, unknown>;
     } else {
       const form = new FormData(event.currentTarget);
@@ -179,7 +184,7 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
         }
         return;
       }
-      payload = { ...validation.data, ...(couponChoice.code ? { couponCode: couponChoice.code } : {}) };
+      payload = { ...validation.data, ...(couponChoice.code ? { couponCode: couponChoice.code, expectedTotalCents: expectedTotalFor(coupon, couponChoice.code) } : {}) };
     }
 
     submitting.current = true;
@@ -194,6 +199,7 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
     setPending(true);
     setErrors({});
     setMessage("");
+    setPriceNotice(false);
 
     let status: number | null = null;
     let body: unknown = null;
@@ -227,6 +233,18 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
       setFocusSubmit((value) => value + 1);
       return;
     }
+    if (outcome === "REPRICED" && isRecord(body) && isRecord(body.preview) && lastPayload.current) {
+      // A reserva existe e o valor gravado não muda: o cliente confere e confirma esse valor.
+      // Nunca uma cobrança automática: o próximo envio só sai com um novo clique.
+      lastPayload.current = { ...lastPayload.current, expectedTotalCents: body.preview.totalCents };
+      setCoupon((current) => stateAfterPriceChange(current, body, quantity));
+      setCouponOpen(true);
+      setAttemptState("CONFIRM");
+      setPriceNotice(true);
+      setMessage(serverMessage || COUPON_FORM_MESSAGES.PRICE_CHANGED);
+      setFocusSubmit((value) => value + 1);
+      return;
+    }
     if (outcome === "PAID") {
       setAttemptState("PAID");
       setMessage(serverMessage || ATTEMPT_MESSAGES.PAID);
@@ -240,6 +258,14 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
     if (outcome === "CLOSED" || outcome === "NOT_CREATED") setIdempotencyKey(crypto.randomUUID());
     if (!isRecord(body)) { setMessage("Não foi possível reservar agora."); return; }
     setErrors(isRecord(body.errors) ? body.errors as Record<string, string> : {});
+    // Valor mudou antes de criar a reserva: nada foi cobrado nem bloqueado; o cupom mostra o total de agora.
+    if (couponField && body.code === "CHECKOUT_PRICE_CHANGED") {
+      setCoupon((current) => stateAfterPriceChange(current, body, quantity));
+      setCouponOpen(true);
+      setPriceNotice(true);
+      setMessage(serverMessage || COUPON_FORM_MESSAGES.PRICE_CHANGED);
+      return;
+    }
     // Recusa do cupom (esgotou desde a prévia, venceu, serviço indisponível...): nada foi reservado; o preço volta ao cheio na tela.
     if (couponField && (typeof body.couponReason === "string" || body.code === "COUPONS_DISABLED" || body.code === "COUPON_CHECKOUT_UNAVAILABLE")) {
       setCoupon((current) => stateAfterCheckoutRefusal(current, body, quantity));
@@ -346,7 +372,7 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
           />
         ) : null}
         </fieldset>
-        {(message || errors.form) && <p role="alert" className={attemptState === "IDLE" ? "mt-5 rounded-2xl bg-red-50 p-4 text-sm leading-6 text-red-800" : "mt-5 rounded-2xl border border-sand/60 bg-sand/15 p-4 text-sm leading-6 text-ink"}>{message || errors.form}</p>}
+        {(message || errors.form) && <p role="alert" className={attemptState === "IDLE" && !priceNotice ? "mt-5 rounded-2xl bg-red-50 p-4 text-sm leading-6 text-red-800" : "mt-5 rounded-2xl border border-sand/60 bg-sand/15 p-4 text-sm leading-6 text-ink"}>{message || errors.form}</p>}
         {locked ? (
           <p role="status" className="mt-4 text-sm leading-6 text-ink/70">
             {attemptState === "PAID" ? "Seus dados ficam travados para não criar outra reserva." : "Seus dados ficam travados para não duplicar a reserva."}{" "}
@@ -354,7 +380,7 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
           </p>
         ) : null}
         <Button type="submit" ref={submitButton} size="lg" className="mt-7 w-full" disabled={pending || attemptState === "PAID"} aria-busy={pending}>
-          {pending ? (event ? "Bloqueando seus ingressos..." : "Bloqueando suas vagas...") : attemptState === "UNCERTAIN" ? "Tentar novamente" : attemptState === "PAID" ? "Reserva já paga" : (event ? "Garantir meu ingresso" : "Reservar vaga")}
+          {pending ? (event ? "Bloqueando seus ingressos..." : "Bloqueando suas vagas...") : attemptState === "UNCERTAIN" ? "Tentar novamente" : attemptState === "CONFIRM" ? "Confirmar novo valor" : attemptState === "PAID" ? "Reserva já paga" : (event ? "Garantir meu ingresso" : "Reservar vaga")}
         </Button>
         <p className="mt-4 text-center text-xs leading-5 text-ink/40">A reserva só será confirmada após a aprovação do pagamento.</p>
       </form>

@@ -17,6 +17,7 @@ import { couponFromReservationRequest } from "../lib/coupons/checkout-request.ts
 import { PaymentProviderError } from "../lib/payments/payment-provider.ts";
 import { startReservationCheckout, type CheckoutOutcome, type CheckoutPorts, type ReservationRequest } from "../lib/reservations/checkout.ts";
 import { checkoutHarness } from "./support/checkout-harness.ts";
+import { formExpected } from "./support/form-expected.ts";
 import { applyMigration, fullDatabase } from "./support/full-database.ts";
 import { ADMIN, rescheduleFixtures, type Row } from "./support/reschedule-email-fixtures.ts";
 
@@ -25,7 +26,9 @@ const source = (path: string) => readFileSync(new URL(`../${path}`, import.meta.
 
 const h = await checkoutHarness();
 const on: CheckoutPorts = { ...h.ports, linkProtection: true };
-const run = (input: ReservationRequest, ports: CheckoutPorts = on) => startReservationCheckout(input, ports);
+// Como o formulário: com cupom, o total que a prévia mostrou vai junto (Etapa 3.1).
+const withExpected = formExpected((name, args) => h.admin.client.rpc(name, args));
+const run = async (input: ReservationRequest, ports: CheckoutPorts = on) => startReservationCheckout(await withExpected(input), ports);
 const TIMEOUT = Object.assign(new Error("tempo"), { name: "TimeoutError" });
 await h.fx.rows(`update public.coupon_settings set min_charge_cents = 100`);
 
@@ -384,8 +387,9 @@ test("pedido: desligado recusa o código (nunca preço cheio em silêncio); liga
 test("sem a função no banco (código publicado antes da migration): com cupom, recusa; sem cupom, o fluxo de sempre", async () => {
   const missing: CheckoutPorts = {
     ...on,
-    rpc: (name, args) => name === "begin_reservation_checkout_with_coupon"
-      ? Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function public.begin_reservation_checkout_with_coupon(...) in the schema cache" } })
+    // Desde a Etapa 3.1 o servidor chama a v2; sem ela no banco, nunca o preço cheio.
+    rpc: (name, args) => name === "begin_reservation_checkout_with_coupon_v2"
+      ? Promise.resolve({ data: null, error: { code: "PGRST202", message: "Could not find the function public.begin_reservation_checkout_with_coupon_v2(...) in the schema cache" } })
       : on.rpc(name, args),
   };
   const input = { ...(await h.request()), couponCode: "QUALQUER" };

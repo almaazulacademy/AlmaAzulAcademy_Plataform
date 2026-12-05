@@ -25,6 +25,7 @@ import { parsePreviewRequest, previewCoupon, previewFromDatabase, type CouponPre
 import { PaymentProviderError } from "../lib/payments/payment-provider.ts";
 import { startReservationCheckout, type CheckoutOutcome, type CheckoutPorts, type ReservationRequest } from "../lib/reservations/checkout.ts";
 import { checkoutHarness } from "./support/checkout-harness.ts";
+import { formExpected } from "./support/form-expected.ts";
 import { ADMIN } from "./support/reschedule-email-fixtures.ts";
 
 const source = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
@@ -35,6 +36,9 @@ const h = await checkoutHarness();
 const on: CheckoutPorts = { ...h.ports, linkProtection: true };
 const rpc = (name: string, args: Record<string, unknown>) => h.admin.client.rpc(name, args);
 await h.fx.rows(`update public.coupon_settings set min_charge_cents = 100`);
+// Como o formulário: com cupom, o total que a prévia mostrou vai junto (Etapa 3.1).
+const withExpected = formExpected(rpc);
+const checkout = async (input: ReservationRequest, ports: CheckoutPorts) => startReservationCheckout(await withExpected(input), ports);
 
 let sequence = 0;
 async function coupon(options: { percent?: number; minQuantity?: number; maxUses?: number | null; status?: string; validUntil?: string | null; scope?: string; experiences?: string[] } = {}) {
@@ -94,7 +98,7 @@ test("prévia recusada: cada motivo com a mensagem certa e sem preço", async ()
   const inactive = await coupon({ status: "INACTIVE" });
   const expired = await coupon({ validUntil: (await h.fx.one(`select (public.coupon_today() - 1)::text as d`)).d });
   const exhausted = await coupon({ maxUses: 1 });
-  ready(await startReservationCheckout(await request(await session(), 1, exhausted.code), on));
+  ready(await checkout(await request(await session(), 1, exhausted.code), on));
   const event = await onSaleEvent();
   const regular = await coupon();
 
@@ -225,7 +229,7 @@ test("formulário sem cupom: envia sem código, como sempre", () => {
   const form = source("components/reservation/reservation-form.tsx");
   assert.match(form, /couponField = false/, "sem a decisão do servidor, nada de cupom");
   assert.match(form, /couponField \? couponSubmission\(coupon, couponDraft, quantity\) : \{ ok: true as const, code: null \}/);
-  assert.match(form, /payload = \{ \.\.\.validation\.data, \.\.\.\(couponChoice\.code \? \{ couponCode: couponChoice\.code \} : \{\}\) \};/, "só o código, e só quando há cupom");
+  assert.match(form, /payload = \{ \.\.\.validation\.data, \.\.\.\(couponChoice\.code \? \{ couponCode: couponChoice\.code, expectedTotalCents: expectedTotalFor\(coupon, couponChoice\.code\) \} : \{\}\) \};/, "só o código, e só quando há cupom");
   assert.doesNotMatch(form, /totalCents: /, "o navegador nunca manda valores");
   assert.match(form, /\{couponField \? \(\s*<CouponField/);
 });
@@ -300,7 +304,7 @@ test("prévia → checkout: o total mostrado é o gravado e o do link protegido 
   assert.equal(shown.status, 200);
   const total = shown.body.ok ? shown.body.coupon.totalCents : -1;
   assert.equal(total, 17_823, "6990 × 15% arredondado por participante");
-  const outcome = ready(await startReservationCheckout(await request(sessionId, 3, target.code), on));
+  const outcome = ready(await checkout(await request(sessionId, 3, target.code), on));
   assert.equal(outcome.body.totalCents, total);
   assert.equal(outcome.body.coupon?.totalCents, total);
   const index = h.gateway.calls.findIndex((item) => item.reservationId === outcome.body.reservationId);
@@ -316,9 +320,9 @@ test("cupom esgota entre a prévia e o checkout: recusa clara, nada criado, sem 
   const sessionId = await session();
   const target = await coupon({ maxUses: 1 });
   assert.equal((await preview(sessionId, 1, target.code)).status, 200);
-  ready(await startReservationCheckout(await request(await session(), 1, target.code), on)); // outra pessoa usa o último
+  ready(await checkout(await request(await session(), 1, target.code), on)); // outra pessoa usa o último
   const before = h.gateway.calls.length;
-  const outcome = await startReservationCheckout(await request(sessionId, 1, target.code), on);
+  const outcome = await checkout(await request(sessionId, 1, target.code), on);
   assert.equal(outcome.kind, "REFUSED");
   assert.equal(outcome.kind === "REFUSED" && outcome.code, "COUPON_REJECTED");
   assert.equal(outcome.kind === "REFUSED" && outcome.couponReason, "COUPON_EXHAUSTED");
@@ -333,12 +337,12 @@ test("reenvio idêntico retoma a mesma reserva; com outro cupom ou sem cupom na 
   const sessionId = await session();
   const a = await coupon({ percent: 10 }), b = await coupon({ percent: 20 });
   const input = await request(sessionId, 2, a.code);
-  const first = ready(await startReservationCheckout(input, on));
-  const again = ready(await startReservationCheckout({ ...input }, on));
+  const first = ready(await checkout(input, on));
+  const again = ready(await checkout({ ...input }, on));
   assert.equal(again.body.checkoutUrl, first.body.checkoutUrl);
   assert.equal(again.body.totalCents, 12_600);
   for (const couponCode of [b.code, null]) {
-    const outcome = await startReservationCheckout({ ...input, couponCode }, on);
+    const outcome = await checkout({ ...input, couponCode }, on);
     assert.equal(outcome.kind === "REFUSED" && outcome.code, "CHECKOUT_MISMATCH", JSON.stringify(outcome));
     assert.equal(outcome.kind === "REFUSED" && outcome.retry, "NEW_KEY");
   }
@@ -346,7 +350,7 @@ test("reenvio idêntico retoma a mesma reserva; com outro cupom ou sem cupom na 
   const row = await h.fx.one(`select total_cents from public.reservations where idempotency_key = $1::uuid`, [input.idempotencyKey]);
   assert.equal(row.total_cents, 12_600);
   // Nova chave (como a tela faz ao remover o cupom): nova reserva, preço cheio.
-  const fresh = ready(await startReservationCheckout({ ...input, couponCode: null, idempotencyKey: crypto.randomUUID() }, on));
+  const fresh = ready(await checkout({ ...input, couponCode: null, idempotencyKey: crypto.randomUUID() }, on));
   assert.equal(fresh.body.totalCents, 14_000);
   assert.equal(fresh.body.coupon, undefined);
 });
@@ -406,7 +410,7 @@ test("A2: inexistente e inativo são indistinguíveis para o cliente; o motivo e
     assert.equal(publicCouponReason(reason), reason);
   }
   // No checkout, o motivo interno chega ao servidor; a rota publica a versão pública.
-  const outcome = await startReservationCheckout(await request(sessionId, 1, inactive.code), on);
+  const outcome = await checkout(await request(sessionId, 1, inactive.code), on);
   assert.equal(outcome.kind === "REFUSED" && outcome.couponReason, "COUPON_INACTIVE");
   assert.equal(outcome.kind === "REFUSED" && outcome.message, COUPON_INVALID_PUBLIC_MESSAGE);
   const route = source("app/api/reservations/route.ts");
@@ -496,7 +500,7 @@ test("A4: tentativa guardada no navegador só com chave, cupom e quantidade; ven
 test("A4: o formulário trava depois de um resultado incerto e só reenvia o mesmo pedido", () => {
   const form = source("components/reservation/reservation-form.tsx");
   assert.match(form, /if \(submitting\.current \|\| attemptState === "PAID"\) return;/, "duplo clique e envio repetido");
-  assert.match(form, /const retrying = attemptState === "UNCERTAIN" && lastPayload\.current !== null;/);
+  assert.match(form, /const retrying = \(attemptState === "UNCERTAIN" \|\| attemptState === "CONFIRM"\) && lastPayload\.current !== null;/);
   assert.match(form, /payload = lastPayload\.current as Record<string, unknown>;/, "mesma chave e mesmos dados");
   assert.match(form, /const outcome = classifyAttempt\(status, body, retrying\);/);
   assert.match(form, /setTimeout\(\(\) => controller\.abort\(\), SUBMIT_TIMEOUT_MS\)/);
@@ -521,22 +525,22 @@ test("A4 com o banco: link incerto, reenvio idêntico conclui sem duplicar; sem 
   const target = await coupon({ percent: 10, maxUses: 5 });
   const input = await request(sessionId, 2, target.code);
   h.gateway.failNext(new PaymentProviderError("tempo", "PROVIDER_TIMEOUT"));
-  const first = await startReservationCheckout(input, on);
+  const first = await checkout(input, on);
   assert.equal(first.kind, "REFUSED");
   const firstJson = first.kind === "REFUSED" ? { code: first.code, retry: first.retry, message: first.message } : {};
   assert.equal(classifyAttempt(503, firstJson), "UNCERTAIN", "a tela trava");
   assert.equal(await h.count(sessionId), 1, "a reserva existe enquanto o resultado é incerto");
   // A tela não deixa trocar o cupom; se um pedido diferente chegasse, o servidor recusaria sem criar outra.
-  const changed = await startReservationCheckout({ ...input, couponCode: null }, on);
+  const changed = await checkout({ ...input, couponCode: null }, on);
   assert.equal(changed.kind === "REFUSED" && changed.code, "CHECKOUT_MISMATCH");
   assert.equal(await h.count(sessionId), 1);
   // "Tentar novamente": o mesmo pedido conclui a mesma reserva, com um uso.
-  const retried = ready(await startReservationCheckout(input, on));
+  const retried = ready(await checkout(input, on));
   assert.equal(retried.body.totalCents, 12_600);
   assert.equal(await h.count(sessionId), 1);
   assert.equal(Number((await h.fx.one(`select count(*) as n from public.coupon_redemptions where coupon_id = $1::uuid`, [target.id])).n), 1);
   // Várias abas com a mesma chave guardada: mesma reserva e mesmo link.
-  const tabs = await Promise.all([1, 2, 3, 4].map(() => startReservationCheckout({ ...input }, on)));
+  const tabs = await Promise.all([1, 2, 3, 4].map(() => checkout({ ...input }, on)));
   assert.deepEqual(new Set(tabs.map((item) => item.kind === "READY" ? item.body.checkoutUrl : item.kind)).size, 1);
   assert.equal(await h.count(sessionId), 1);
 });
@@ -547,7 +551,7 @@ test("serviço de cupons indisponível no checkout: nada criado, cupom com opç�
   await h.fx.rows(`update public.coupon_settings set min_charge_cents = null`);
   try {
     const input = await request(sessionId, 1, target.code);
-    const outcome = await startReservationCheckout(input, on);
+    const outcome = await checkout(input, on);
     assert.equal(outcome.kind === "REFUSED" && outcome.code, "COUPON_CHECKOUT_UNAVAILABLE");
     const json = outcome.kind === "REFUSED" ? { code: outcome.code, retry: outcome.retry, message: outcome.message } : {};
     assert.equal(classifyAttempt(503, json), "NOT_CREATED");
@@ -556,7 +560,7 @@ test("serviço de cupons indisponível no checkout: nada criado, cupom com opç�
     assert.equal(next.kind, "ERROR");
     assert.deepEqual(couponSubmission(next, "ALMA10", 2), { ok: false, message: COUPON_FORM_MESSAGES.TEMPORARY });
     // Removido o cupom, reserva normal com chave nova.
-    assert.equal(ready(await startReservationCheckout({ ...input, couponCode: null, idempotencyKey: crypto.randomUUID() }, on)).body.totalCents, 7_000);
+    assert.equal(ready(await checkout({ ...input, couponCode: null, idempotencyKey: crypto.randomUUID() }, on)).body.totalCents, 7_000);
   } finally {
     await h.fx.rows(`update public.coupon_settings set min_charge_cents = 100`);
   }
@@ -579,12 +583,12 @@ test("cupons desligados no meio de uma tentativa: só a chave que já tem reserv
   const sessionId = await session();
   const target = await coupon({ maxUses: 1 });
   const input = await request(sessionId, 2, target.code);
-  const created = ready(await startReservationCheckout(input, on));
+  const created = ready(await checkout(input, on));
   await h.fx.rows(`update public.coupons set status = 'INACTIVE' where id = $1::uuid`, [target.id]);
-  const resumed = ready(await startReservationCheckout(input, on));
+  const resumed = ready(await checkout(input, on));
   assert.deepEqual([resumed.body.checkoutUrl, resumed.body.totalCents], [created.body.checkoutUrl, created.body.totalCents]);
   // Chave nova com o cupom: recusada (não há o que retomar).
-  const fresh = await startReservationCheckout({ ...input, idempotencyKey: crypto.randomUUID() }, on);
+  const fresh = await checkout({ ...input, idempotencyKey: crypto.randomUUID() }, on);
   assert.equal(fresh.kind === "REFUSED" && fresh.code, "COUPON_REJECTED");
 });
 
@@ -601,23 +605,25 @@ test("evento especial com cupom que o seleciona: prévia e checkout com o mesmo 
   assert.equal(await couponFieldVisible(true, rpc, created.sessionId), true);
   const shown = await preview(created.sessionId, 2, target.code);
   assert.equal(shown.body.ok && shown.body.coupon.totalCents, 24_000);
-  const outcome = ready(await startReservationCheckout(await request(created.sessionId, 2, target.code), on));
+  const outcome = ready(await checkout(await request(created.sessionId, 2, target.code), on));
   assert.equal(outcome.body.totalCents, 24_000);
   // O cupom do evento não vale para experiência regular.
   assert.equal((await preview(await session(), 1, target.code)).body.ok, false);
 });
 
-test("preço da turma muda entre a prévia e o envio: hoje o link sai com o valor gravado no banco, nunca com o da tela", async () => {
-  // Garantia financeira que já vale: o link e a confirmação usam o total gravado.
+test("preço da turma muda entre a prévia e o envio: nenhum link pelo valor novo sem o cliente conferir (A3)", async () => {
   const sessionId = await session(7_000);
   const target = await coupon({ percent: 10 });
+  // O formulário guarda o total que mostrou.
   const shown = await preview(sessionId, 2, target.code);
   assert.equal(shown.body.ok && shown.body.coupon.totalCents, 12_600);
   await h.fx.rows(`update public.sessions set price_cents = 8_000 where id = $1::uuid`, [sessionId]);
-  const outcome = ready(await startReservationCheckout(await request(sessionId, 2, target.code), on));
-  const index = h.gateway.calls.findIndex((item) => item.reservationId === outcome.body.reservationId);
-  assert.equal(h.gateway.calls[index].totalCents, outcome.body.totalCents, "link = total gravado");
-  assert.equal(outcome.body.totalCents, 14_400);
+  const links = h.gateway.calls.length;
+  const input = { ...(await request(sessionId, 2, target.code)), expectedTotalCents: shown.body.ok ? shown.body.coupon.totalCents : null };
+  const outcome = await checkout(input, on);
+  assert.equal(outcome.kind === "REFUSED" && outcome.code, "CHECKOUT_PRICE_CHANGED");
+  assert.equal(outcome.kind === "REFUSED" && outcome.preview?.totalCents, 14_400, "a prévia nova, para o cliente conferir");
+  assert.equal(await h.count(sessionId), 0, "nenhuma reserva, vaga ou uso");
+  assert.equal(h.gateway.calls.length, links, "nenhum link");
+  // Os demais cenários (percentual, concorrência, idempotência) estão em reservation-checkout-expected-total*.test.ts.
 });
-
-test("A3 (pendente de migration): divergência entre a prévia aceita e o valor atual recusa antes de criar reserva, uso ou link", { todo: "exige p_expected_total_cents em reservation_checkout_begin — aguardando autorização" }, () => {});

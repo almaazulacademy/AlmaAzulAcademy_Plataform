@@ -32,8 +32,19 @@
  * navegador. Recusa do cupom → `COUPON_REJECTED` (422), sem reserva, vaga nem
  * uso. Sem a função no banco, o pedido com cupom é recusado: nunca cai no fluxo
  * anterior, que cobraria o preço cheio.
+ *
+ * ## Valor que o cliente viu (Etapa 3.1, `expectedTotalCents`)
+ *
+ * Com cupom, o servidor manda ao banco o total que o formulário mostrou
+ * (`begin_reservation_checkout_with_coupon_v2`). O banco só o compara com o
+ * total que gravou, na mesma transação da reserva: diferente, desfaz tudo
+ * (chave nova) ou devolve o valor gravado sem mudar nada (chave existente).
+ * A resposta é `CHECKOUT_PRICE_CHANGED` com a prévia atual, e o cliente
+ * confere o novo total antes de reservar de novo. O valor esperado nunca
+ * calcula desconto nem valor de cobrança.
  */
 
+import { previewFromDatabase, type CouponPreview } from "../coupons/public-preview.ts";
 import { couponRejection, couponRejectionMessage, type CouponRejection } from "../coupons/rules.ts";
 import { startCheckoutLegacy } from "./checkout-legacy.ts";
 
@@ -48,6 +59,11 @@ export type ReservationRequest = {
   idempotencyKey: string;
   /** Só o servidor preenche, e só com `COUPONS_CHECKOUT_ENABLED=true`. Ausente: checkout sem cupom, igual ao de antes. */
   couponCode?: string | null;
+  /**
+   * Total (centavos) que o formulário mostrou com o cupom. Só condição de
+   * consistência: nunca define desconto nem cobrança. Ignorado sem cupom.
+   */
+  expectedTotalCents?: number | null;
 };
 
 /** O desconto gravado na reserva (o que o banco devolve; nunca calculado aqui). */
@@ -86,7 +102,9 @@ export type CheckoutRetry = "SAME_KEY" | "NEW_KEY";
 export type CheckoutOutcome =
   | { kind: "READY"; status: 200 | 201; body: { reservationId: string; publicCode: string; expiresAt: string; quantity: number; totalCents: number; experienceTitle: string; checkoutUrl: string; coupon?: CheckoutCoupon } }
   | { kind: "CREATION_ERROR"; message: string }
-  | { kind: "REFUSED"; status: number; message: string; code?: string; retry?: CheckoutRetry; couponReason?: CouponRejection; minQuantity?: number };
+  | { kind: "REFUSED"; status: number; message: string; code?: string; retry?: CheckoutRetry; couponReason?: CouponRejection; minQuantity?: number; reservationExists?: boolean; preview?: CouponPreview | null };
+
+export const PRICE_CHANGED_MESSAGE = "O valor da sua reserva foi atualizado. Confira o novo total antes de continuar.";
 
 /** Quanto um segundo envio espera o primeiro terminar, sem segurar conexão do banco. */
 export const IN_PROGRESS_WAIT_MS = 700;
@@ -213,6 +231,45 @@ async function attempt(call: () => PromiseLike<RpcResult>): Promise<RpcResult> {
   }
 }
 
+/** Prévia com o valor gravado numa reserva existente: o que o cliente vai pagar se confirmar. */
+function recordedPreview(begun: Begun): CouponPreview | null {
+  const row = begun.coupon && typeof begun.coupon === "object" ? begun.coupon as Record<string, unknown> : null;
+  if (!row) return null;
+  const answer = previewFromDatabase(
+    { ok: true, ...row, minQuantity: Number.isInteger(begun.minQuantity) ? begun.minQuantity : 1 },
+    { sessionId: "", quantity: Number(row.quantity), code: String(row.code ?? "") },
+  );
+  return answer.body.ok ? answer.body.coupon : null;
+}
+
+/**
+ * Chave nova, valor diferente: o banco desfez tudo. Mostra a prévia de agora;
+ * se o cupom deixou de valer, a recusa explica o motivo.
+ */
+async function priceChangedNew(input: ReservationRequest, couponCode: string, ports: CheckoutPorts, cause: string): Promise<CheckoutOutcome> {
+  console.info("[coupons] checkout_price_changed", cause);
+  const fresh = await attempt(() => ports.rpc("preview_coupon", { p_session_id: input.sessionId, p_quantity: input.quantity, p_code: couponCode }));
+  const answer = fresh.error ? null : previewFromDatabase(fresh.data, { sessionId: input.sessionId, quantity: input.quantity, code: couponCode });
+  if (answer && !answer.body.ok && answer.log?.event === "PREVIEW_REJECTED" && answer.log.reason && answer.log.reason !== "SESSION_UNAVAILABLE") {
+    const reason = couponRejection(answer.log.reason);
+    if (reason) return reason === "COUPON_UNAVAILABLE" ? COUPON_CHECKOUT_UNAVAILABLE : couponRefusal(reason, answer.body.minQuantity);
+  }
+  return {
+    kind: "REFUSED", status: 409, code: "CHECKOUT_PRICE_CHANGED", retry: "SAME_KEY", reservationExists: false,
+    preview: answer?.body.ok ? answer.body.coupon : null, message: PRICE_CHANGED_MESSAGE,
+  };
+}
+
+/** `detail` da recusa por divergência: `{"cause": "..."}`, só para o log. */
+function priceCause(error: { details?: unknown }) {
+  try {
+    const value = typeof error.details === "string" ? JSON.parse(error.details).cause : undefined;
+    return typeof value === "string" && /^[A-Z_]{1,40}$/.test(value) ? value : "TOTAL_CHANGED";
+  } catch {
+    return "TOTAL_CHANGED";
+  }
+}
+
 export async function startReservationCheckout(input: ReservationRequest, ports: CheckoutPorts): Promise<CheckoutOutcome> {
   const wait = ports.wait ?? ((ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)));
   const couponCode = requestedCoupon(input);
@@ -227,8 +284,12 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
     p_idempotency_key: input.idempotencyKey,
   };
   // Sem cupom, a chamada é exatamente a de antes (mesma função, mesmos argumentos).
-  const beginFunction = couponCode ? "begin_reservation_checkout_with_coupon" : "begin_reservation_checkout";
-  if (couponCode) beginArgs.p_coupon_code = couponCode;
+  const beginFunction = couponCode ? "begin_reservation_checkout_with_coupon_v2" : "begin_reservation_checkout";
+  if (couponCode) {
+    beginArgs.p_coupon_code = couponCode;
+    // Ausente ou fora do formato: o banco não cria nada e o cliente confere o total atual.
+    beginArgs.p_expected_total_cents = Number.isInteger(input.expectedTotalCents) ? input.expectedTotalCents : null;
+  }
 
   let begun: Begun | null = null;
   for (let waits = 0; ; waits += 1) {
@@ -237,6 +298,7 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
       if (couponCode) {
         // Antes da migration, ou qualquer falha: com cupom, nunca o fluxo anterior.
         if (isBeforeMigration(result.error)) return COUPON_CHECKOUT_UNAVAILABLE;
+        if (result.error.message === "CHECKOUT_PRICE_CHANGED") return priceChangedNew(input, couponCode, ports, priceCause(result.error));
         const reason = couponRejection(result.error.message);
         if (reason) return reason === "COUPON_UNAVAILABLE" ? COUPON_CHECKOUT_UNAVAILABLE : couponRefusal(reason, minQuantityFrom(result.error));
       }
@@ -257,6 +319,13 @@ export async function startReservationCheckout(input: ReservationRequest, ports:
 
   if (begun.state === "READY") {
     return { kind: "READY", status: 200, body: { ...orderFields(begun), checkoutUrl: String(begun.checkoutUrl), ...couponFields(begun) } };
+  }
+  if (begun.state === "PRICE_CHANGED") {
+    console.info("[coupons] checkout_price_changed", "EXISTING_RESERVATION");
+    return {
+      kind: "REFUSED", status: 409, code: "CHECKOUT_PRICE_CHANGED", retry: "SAME_KEY", reservationExists: true,
+      preview: recordedPreview(begun), message: PRICE_CHANGED_MESSAGE,
+    };
   }
   if (begun.state !== "START") return refusal(begun.state);
 

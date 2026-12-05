@@ -9,7 +9,9 @@
  * - código digitado e não aplicado, recusado ou com falha na conferência
  *   bloqueia o envio: o cliente aplica, corrige ou remove — nunca paga o preço
  *   cheio achando que tinha desconto;
- * - só o código vai para `POST /api/reservations`; valores são do banco;
+ * - só o código vai para `POST /api/reservations`, com o total que a tela
+ *   mostrou (`expectedTotalCents`) apenas para o banco conferir; valores são do
+ *   banco. Divergiu, nada é cobrado: o cliente vê o novo total e confirma;
  * - depois de uma recusa definitiva ou de uma chave encerrada pelo servidor, o
  *   próximo envio usa outra chave; depois de um resultado incerto, a mesma chave
  *   e os mesmos dados, até uma resposta segura (`classifyAttempt`). A tentativa
@@ -32,6 +34,7 @@ export const COUPON_FORM_MESSAGES = {
   REJECTED: "O cupom não foi aplicado. Corrija o código ou remova o cupom para reservar sem desconto.",
   STALE: "A quantidade mudou: confirme o novo total do cupom antes de reservar.",
   TEMPORARY: "Não foi possível validar o cupom agora. Confira sua conexão e tente de novo.",
+  PRICE_CHANGED: "O valor mudou. Aplique o cupom de novo para conferir o novo total.",
   FORM_ALERT: "Revise o cupom de desconto antes de reservar.",
 } as const;
 
@@ -53,6 +56,14 @@ export function couponSubmission(state: CouponFieldState, draft: string, quantit
   if (state.kind === "ERROR") return { ok: false, message: COUPON_FORM_MESSAGES.TEMPORARY };
   if (typed) return { ok: false, message: COUPON_FORM_MESSAGES.NOT_APPLIED };
   return { ok: true, code: null };
+}
+
+/**
+ * O total que a tela mostrou para o cupom enviado: vai junto no pedido só para
+ * o banco conferir (Etapa 3.1). Nunca define desconto nem cobrança.
+ */
+export function expectedTotalFor(state: CouponFieldState, code: string | null): number | null {
+  return code && state.kind === "APPLIED" && state.coupon.code === code ? state.coupon.totalCents : null;
 }
 
 /** O código que precisa ser conferido de novo depois que a quantidade mudou, ou null. */
@@ -77,6 +88,11 @@ function asPreview(value: unknown, code: string, quantity: number): CouponPrevie
     originalUnitPriceCents: value.originalUnitPriceCents as number, unitPriceCents: value.unitPriceCents as number,
     originalTotalCents: value.originalTotalCents as number, discountCents: value.discountCents as number, totalCents: value.totalCents as number,
   };
+}
+
+/** Uma prévia completa e coerente (a da resposta de valor atualizado). */
+function isPreview(value: unknown): value is CouponPreview {
+  return isRecord(value) && typeof value.code === "string" && typeof value.quantity === "number" && asPreview(value, value.code, value.quantity) !== null;
 }
 
 /**
@@ -141,7 +157,7 @@ export function couponBreakdownLines(coupon: CouponPreview) {
  * - `UNCERTAIN`: rede, tempo esgotado, link sendo gerado ou falha sem garantia —
  *   a reserva pode existir. Mesma chave, mesmos dados, até uma resposta segura.
  */
-export type AttemptOutcome = "READY" | "PAID" | "CLOSED" | "NOT_CREATED" | "UNCERTAIN";
+export type AttemptOutcome = "READY" | "PAID" | "CLOSED" | "NOT_CREATED" | "UNCERTAIN" | "REPRICED";
 
 /** Recusas que vêm de dentro do checkout, sob a trava da chave: provam que ela não tem reserva. */
 const PROVEN_NOT_CREATED = new Set(["COUPON_REJECTED", "COUPON_CHECKOUT_UNAVAILABLE", "INSUFFICIENT_SPOTS", "SESSION_UNAVAILABLE", "EXPERIENCE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"]);
@@ -160,6 +176,12 @@ export function classifyAttempt(status: number | null, payload: unknown, previou
   const code = typeof payload.code === "string" ? payload.code : "";
   if (code === "CHECKOUT_PAID" || code === "CHECKOUT_PAYMENT_CHECK") return "PAID";
   if (payload.retry === "NEW_KEY") return "CLOSED";
+  if (code === "CHECKOUT_PRICE_CHANGED") {
+    // Decidido sob a trava da chave. Sem reserva: nada foi criado. Com reserva:
+    // ela fica com o valor gravado, e só a mesma chave pode confirmá-lo.
+    if (payload.existing === false) return "NOT_CREATED";
+    return isPreview(payload.preview) ? "REPRICED" : "UNCERTAIN";
+  }
   if (PROVEN_NOT_CREATED.has(code)) return "NOT_CREATED";
   if (payload.retry === "SAME_KEY") return "UNCERTAIN";
   if (status >= 500 && code !== "RESERVATIONS_UNAVAILABLE") return "UNCERTAIN";
@@ -202,6 +224,17 @@ export function parseStoredAttempt(raw: string | null, now: number): StoredAttem
 }
 
 /** O que guardar depois de um resultado: a mesma tentativa, nenhuma (apagar) ou sem mudança. */
+/**
+ * Valor atualizado no checkout: o cupom passa a mostrar o total de agora (ou o
+ * já gravado na reserva). Sem prévia confiável, o cliente aplica o cupom de novo.
+ */
+export function stateAfterPriceChange(state: CouponFieldState, payload: unknown, quantity: number): CouponFieldState {
+  const code = state.kind === "APPLIED" ? state.coupon.code : state.kind === "IDLE" ? "" : state.code;
+  const preview = isRecord(payload) && code ? asPreview(payload.preview, code, quantity) : null;
+  if (preview) return { kind: "APPLIED", coupon: preview };
+  return code ? { kind: "ERROR", code, quantity, message: COUPON_FORM_MESSAGES.PRICE_CHANGED } : state;
+}
+
 export function storedAfterOutcome(outcome: AttemptOutcome, attempt: StoredAttempt, readyExpiresAt?: string): StoredAttempt | null {
   if (outcome === "NOT_CREATED" || outcome === "CLOSED") return null;
   if (outcome === "READY" && readyExpiresAt) {
