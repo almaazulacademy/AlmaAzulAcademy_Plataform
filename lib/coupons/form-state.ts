@@ -10,8 +10,10 @@
  *   bloqueia o envio: o cliente aplica, corrige ou remove — nunca paga o preço
  *   cheio achando que tinha desconto;
  * - só o código vai para `POST /api/reservations`; valores são do banco;
- * - trocar ou remover o cupom depois de um envio começa uma tentativa nova
- *   (outra chave de idempotência): a anterior nunca muda de cupom nem de valor.
+ * - depois de uma recusa definitiva ou de uma chave encerrada pelo servidor, o
+ *   próximo envio usa outra chave; depois de um resultado incerto, a mesma chave
+ *   e os mesmos dados, até uma resposta segura (`classifyAttempt`). A tentativa
+ *   anterior nunca muda de cupom nem de valor.
  */
 
 import type { CouponPreview } from "./public-preview.ts";
@@ -51,15 +53,6 @@ export function couponSubmission(state: CouponFieldState, draft: string, quantit
   if (state.kind === "ERROR") return { ok: false, message: COUPON_FORM_MESSAGES.TEMPORARY };
   if (typed) return { ok: false, message: COUPON_FORM_MESSAGES.NOT_APPLIED };
   return { ok: true, code: null };
-}
-
-/**
- * A chave do envio. `sentCoupon` é o cupom do último envio (`undefined` se
- * nada foi enviado). Cupom diferente do último envio → chave nova: a tentativa
- * anterior fica como foi e vence sozinha se não for paga.
- */
-export function attemptKey(currentKey: string, sentCoupon: string | null | undefined, code: string | null, newKey: () => string) {
-  return sentCoupon !== undefined && sentCoupon !== code ? newKey() : currentKey;
 }
 
 /** O código que precisa ser conferido de novo depois que a quantidade mudou, ou null. */
@@ -115,6 +108,9 @@ export function stateAfterCheckoutRefusal(state: CouponFieldState, payload: unkn
     return { kind: "REJECTED", code: state.coupon.code, quantity, reason: payload.couponReason, message, ...(isCount(payload.minQuantity, 1) ? { minQuantity: payload.minQuantity } : {}) };
   }
   if (payload.code === "COUPONS_DISABLED") return { kind: "REJECTED", code: state.coupon.code, quantity, reason: "COUPON_UNAVAILABLE", message };
+  // Serviço de cupons indisponível antes de criar a reserva: nada ficou preso,
+  // então o cliente pode tentar de novo ou remover o cupom e seguir sem desconto.
+  if (payload.code === "COUPON_CHECKOUT_UNAVAILABLE") return { kind: "ERROR", code: state.coupon.code, quantity, message };
   return state;
 }
 
@@ -131,4 +127,86 @@ export function couponBreakdownLines(coupon: CouponPreview) {
     discount: `− ${formatBRL(coupon.discountCents)}`,
     total: formatBRL(coupon.totalCents),
   };
+}
+
+// ===========================================================================
+// Tentativas de reserva: o que um resultado diz sobre a chave de idempotência
+// ===========================================================================
+
+/**
+ * - `READY`: reserva criada com link — a tela de pagamento assume.
+ * - `PAID`: a chave já tem reserva paga ou em conferência — nunca outra tentativa automática.
+ * - `CLOSED`: o servidor encerrou a chave (`retry: NEW_KEY`) — nova tentativa permitida.
+ * - `NOT_CREATED`: recusa definitiva ou falha antes de criar — nada existe nesta chave.
+ * - `UNCERTAIN`: rede, tempo esgotado, link sendo gerado ou falha sem garantia —
+ *   a reserva pode existir. Mesma chave, mesmos dados, até uma resposta segura.
+ */
+export type AttemptOutcome = "READY" | "PAID" | "CLOSED" | "NOT_CREATED" | "UNCERTAIN";
+
+/** Recusas que vêm de dentro do checkout, sob a trava da chave: provam que ela não tem reserva. */
+const PROVEN_NOT_CREATED = new Set(["COUPON_REJECTED", "COUPON_CHECKOUT_UNAVAILABLE", "INSUFFICIENT_SPOTS", "SESSION_UNAVAILABLE", "EXPERIENCE_UNAVAILABLE", "IDEMPOTENCY_CONFLICT"]);
+
+/**
+ * `previousUncertain`: a tentativa anterior desta chave ficou sem resposta
+ * segura. Aí uma recusa de antes do checkout (validação, cupons desligados,
+ * venda do evento fechada, regras indisponíveis) não prova nada sobre a reserva
+ * anterior — o estado continua incerto.
+ */
+export function classifyAttempt(status: number | null, payload: unknown, previousUncertain = false): AttemptOutcome {
+  if (status === null || !isRecord(payload)) return "UNCERTAIN";
+  if (status >= 200 && status < 300) {
+    return typeof payload.checkoutUrl === "string" && typeof payload.publicCode === "string" ? "READY" : "UNCERTAIN";
+  }
+  const code = typeof payload.code === "string" ? payload.code : "";
+  if (code === "CHECKOUT_PAID" || code === "CHECKOUT_PAYMENT_CHECK") return "PAID";
+  if (payload.retry === "NEW_KEY") return "CLOSED";
+  if (PROVEN_NOT_CREATED.has(code)) return "NOT_CREATED";
+  if (payload.retry === "SAME_KEY") return "UNCERTAIN";
+  if (status >= 500 && code !== "RESERVATIONS_UNAVAILABLE") return "UNCERTAIN";
+  // Recusa antes do checkout (validação, cupons desligados, evento, regras): este envio não criou nada.
+  if (status >= 400) return previousUncertain ? "UNCERTAIN" : "NOT_CREATED";
+  return "UNCERTAIN";
+}
+
+export const ATTEMPT_MESSAGES = {
+  UNCERTAIN: "Não conseguimos confirmar se a sua reserva foi criada. Seus dados foram mantidos: toque em “Tentar novamente” para retomar exatamente o mesmo pedido, sem duplicar, ou consulte em Acompanhar reserva.",
+  PAID: "Esta reserva já foi paga ou está com o pagamento em conferência. Não pague de novo: consulte em Acompanhar reserva.",
+  RESUMABLE: "Há uma tentativa de reserva em andamento para esta turma neste navegador. Para retomá-la sem duplicar, envie os mesmos dados; ou consulte em Acompanhar reserva.",
+} as const;
+
+/**
+ * A tentativa em andamento, guardada no navegador para recarregar a página e
+ * outras abas: só a chave, o cupom e a quantidade — nunca nome, CPF, telefone
+ * ou e-mail. Quem envia os mesmos dados com a mesma chave retoma a mesma
+ * reserva; dados diferentes recebem `MISMATCH` do servidor, que só então libera
+ * uma tentativa nova, com aviso. Vence com a pré-reserva (2 h) mais folga.
+ */
+export type StoredAttempt = { key: string; couponCode: string | null; quantity: number; expiresAt: number };
+export const ATTEMPT_TTL_MS = (2 * 60 + 15) * 60_000;
+export const attemptStorageKey = (sessionId: string) => `alma-azul:reserva:${sessionId}`;
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export function parseStoredAttempt(raw: string | null, now: number): StoredAttempt | null {
+  if (!raw) return null;
+  try {
+    const value: unknown = JSON.parse(raw);
+    if (!isRecord(value) || typeof value.key !== "string" || !UUID.test(value.key)) return null;
+    if (typeof value.expiresAt !== "number" || value.expiresAt <= now) return null;
+    if (!isCount(value.quantity, 1)) return null;
+    const couponCode = typeof value.couponCode === "string" && value.couponCode ? value.couponCode : null;
+    return { key: value.key, couponCode, quantity: value.quantity, expiresAt: value.expiresAt };
+  } catch {
+    return null;
+  }
+}
+
+/** O que guardar depois de um resultado: a mesma tentativa, nenhuma (apagar) ou sem mudança. */
+export function storedAfterOutcome(outcome: AttemptOutcome, attempt: StoredAttempt, readyExpiresAt?: string): StoredAttempt | null {
+  if (outcome === "NOT_CREATED" || outcome === "CLOSED") return null;
+  if (outcome === "READY" && readyExpiresAt) {
+    const until = Date.parse(readyExpiresAt);
+    if (Number.isFinite(until)) return { ...attempt, expiresAt: Math.max(attempt.expiresAt, until + 15 * 60_000) };
+  }
+  return attempt;
 }

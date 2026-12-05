@@ -17,10 +17,12 @@ import test from "node:test";
 import { couponFromReservationRequest } from "../lib/coupons/checkout-request.ts";
 import { couponFieldVisible } from "../lib/coupons/field-visibility.ts";
 import {
-  attemptKey, codeToRecheck, COUPON_FORM_MESSAGES, couponBreakdownLines, couponSubmission, freshPreview,
-  stateAfterCheckoutRefusal, stateFromPreview, type CouponFieldState,
+  ATTEMPT_TTL_MS, attemptStorageKey, classifyAttempt, codeToRecheck, COUPON_FORM_MESSAGES, couponBreakdownLines, couponSubmission, freshPreview,
+  parseStoredAttempt, stateAfterCheckoutRefusal, stateFromPreview, storedAfterOutcome, type CouponFieldState, type StoredAttempt,
 } from "../lib/coupons/form-state.ts";
+import { COUPON_INVALID_PUBLIC_MESSAGE, publicCouponReason } from "../lib/coupons/rules.ts";
 import { parsePreviewRequest, previewCoupon, previewFromDatabase, type CouponPreview } from "../lib/coupons/public-preview.ts";
+import { PaymentProviderError } from "../lib/payments/payment-provider.ts";
 import { startReservationCheckout, type CheckoutOutcome, type CheckoutPorts, type ReservationRequest } from "../lib/reservations/checkout.ts";
 import { checkoutHarness } from "./support/checkout-harness.ts";
 import { ADMIN } from "./support/reschedule-email-fixtures.ts";
@@ -97,15 +99,17 @@ test("prévia recusada: cada motivo com a mensagem certa e sem preço", async ()
   const regular = await coupon();
 
   const cases: Array<[unknown, string, string, number?]> = [
-    [await preview(sessionId, 1, "NAO-EXISTE"), "COUPON_NOT_FOUND", "Cupom não encontrado."],
-    [await preview(sessionId, 1, "!!"), "COUPON_NOT_FOUND", "Cupom não encontrado."],
-    [await preview(sessionId, 1, inactive.code), "COUPON_INACTIVE", "Cupom inativo."],
+    [await preview(sessionId, 1, "NAO-EXISTE"), "COUPON_NOT_FOUND", COUPON_INVALID_PUBLIC_MESSAGE],
+    [await preview(sessionId, 1, "!!"), "COUPON_NOT_FOUND", COUPON_INVALID_PUBLIC_MESSAGE],
+    // Inativo responde como inexistente (A2).
+    [await preview(sessionId, 1, inactive.code), "COUPON_NOT_FOUND", COUPON_INVALID_PUBLIC_MESSAGE],
     [await preview(sessionId, 1, expired.code), "COUPON_EXPIRED", "Cupom expirado."],
     [await preview(sessionId, 1, exhausted.code), "COUPON_EXHAUSTED", "Cupom com limite de utilizações esgotado."],
     [await preview(event.sessionId, 1, regular.code), "COUPON_NOT_ELIGIBLE", "Cupom não disponível para esta experiência."],
   ];
   for (const [result, reason, message] of cases) {
-    assert.deepEqual(result, { status: 422, body: { ok: false, reason, message } });
+    const { status, body } = result as { status: number; body: unknown };
+    assert.deepEqual({ status, body }, { status: 422, body: { ok: false, reason, message } });
   }
   assert.deepEqual(await preview(sessionId, 1, "  "), { status: 422, body: { ok: false, reason: "COUPON_NOT_FOUND", message: "Digite o código do cupom." } });
 });
@@ -116,6 +120,7 @@ test("mínimo de 2 participantes: com 1 diz quantos faltam; com 2 aplica", async
   assert.deepEqual(await preview(sessionId, 1, target.code), {
     status: 422,
     body: { ok: false, reason: "COUPON_MIN_QUANTITY", message: "Este cupom vale para reservas com pelo menos 2 participantes.", minQuantity: 2 },
+    log: { event: "PREVIEW_REJECTED", reason: "COUPON_MIN_QUANTITY" },
   });
   const ok = await preview(sessionId, 2, target.code);
   assert.equal(ok.status, 200);
@@ -220,7 +225,7 @@ test("formulário sem cupom: envia sem código, como sempre", () => {
   const form = source("components/reservation/reservation-form.tsx");
   assert.match(form, /couponField = false/, "sem a decisão do servidor, nada de cupom");
   assert.match(form, /couponField \? couponSubmission\(coupon, couponDraft, quantity\) : \{ ok: true as const, code: null \}/);
-  assert.match(form, /\.\.\.\(couponCode \? \{ couponCode \} : \{\}\)/, "só o código, e só quando há cupom");
+  assert.match(form, /payload = \{ \.\.\.validation\.data, \.\.\.\(couponChoice\.code \? \{ couponCode: couponChoice\.code \} : \{\}\) \};/, "só o código, e só quando há cupom");
   assert.doesNotMatch(form, /totalCents: /, "o navegador nunca manda valores");
   assert.match(form, /\{couponField \? \(\s*<CouponField/);
 });
@@ -274,20 +279,6 @@ test("falha de conexão na prévia: erro passageiro, sem desconto; recusa do ser
   assert.deepEqual(stateFromPreview(500, "<html>", "ALMA10", 2).kind, "ERROR");
   assert.deepEqual(stateFromPreview(404, { ok: false }, "ALMA10", 2), { kind: "REJECTED", code: "ALMA10", quantity: 2, reason: "COUPON_UNAVAILABLE", message: "Cupons indisponíveis no momento." });
   assert.deepEqual(stateFromPreview(422, { ok: false, reason: "COUPON_MIN_QUANTITY", message: "m", minQuantity: 2 }, "DUPLA", 1), { kind: "REJECTED", code: "DUPLA", quantity: 1, reason: "COUPON_MIN_QUANTITY", message: "m", minQuantity: 2 });
-});
-
-test("remover o cupom e trocar de cupom: tentativa nova depois de um envio; mesma tentativa para reenvio idêntico", () => {
-  let made = 0;
-  const fresh = () => { made += 1; return `nova-${made}`; };
-  assert.equal(attemptKey("k1", undefined, "ALMA10", fresh), "k1", "primeiro envio usa a chave da página");
-  assert.equal(attemptKey("k1", "ALMA10", "ALMA10", fresh), "k1", "reenvio idêntico retoma o mesmo pedido");
-  assert.equal(attemptKey("k1", null, null, fresh), "k1");
-  assert.equal(attemptKey("k1", "ALMA10", null, fresh), "nova-1", "removeu o cupom depois de enviar");
-  assert.equal(attemptKey("k1", null, "ALMA10", fresh), "nova-2", "aplicou cupom depois de enviar sem");
-  assert.equal(attemptKey("k1", "ALMA10", "OUTRO1", fresh), "nova-3", "trocou de cupom");
-  const form = source("components/reservation/reservation-form.tsx");
-  assert.match(form, /function removeCoupon\(\) \{\s*couponRequest\.current \+= 1;\s*setCoupon\(\{ kind: "IDLE" \}\);\s*setCouponDraft\(""\);/);
-  assert.match(form, /payload\.retry === "NEW_KEY"\) setIdempotencyKey\(crypto\.randomUUID\(\)\)/, "a regra do servidor continua valendo");
 });
 
 test("recusa do checkout por causa do cupom (esgotou depois da prévia): o campo mostra a recusa e o preço volta ao cheio", () => {
@@ -394,3 +385,239 @@ test("celular e computador: campo e botão empilham no celular e ficam lado a la
   assert.match(field, /autoCapitalize="characters"/);
   assert.match(field, /maxLength=\{COUPON_CODE_MAX_LENGTH\}/);
 });
+
+// ===========================================================================
+// 6. Correções da revisão do PR #90
+// ===========================================================================
+
+test("A2: inexistente e inativo são indistinguíveis para o cliente; o motivo exato fica só no log", async () => {
+  const sessionId = await session();
+  const inactive = await coupon({ status: "INACTIVE" });
+  const missing = await preview(sessionId, 1, "NAO-EXISTE-2");
+  const paused = await preview(sessionId, 1, inactive.code);
+  assert.deepEqual(paused.body, missing.body, "mesma resposta pública");
+  assert.doesNotMatch(JSON.stringify(paused.body), /INACTIVE|inativ/i);
+  assert.deepEqual(paused.log, { event: "PREVIEW_REJECTED", reason: "COUPON_INACTIVE" });
+  assert.deepEqual(missing.log, { event: "PREVIEW_REJECTED", reason: "COUPON_NOT_FOUND" });
+  assert.doesNotMatch(JSON.stringify(paused.log), new RegExp(inactive.code), "o log nunca leva o código");
+  // Os outros motivos seguem úteis ao cliente.
+  assert.equal(publicCouponReason("COUPON_INACTIVE"), "COUPON_NOT_FOUND");
+  for (const reason of ["COUPON_EXPIRED", "COUPON_NOT_STARTED", "COUPON_EXHAUSTED", "COUPON_NOT_ELIGIBLE", "COUPON_MIN_QUANTITY", "COUPON_BELOW_MIN_CHARGE"] as const) {
+    assert.equal(publicCouponReason(reason), reason);
+  }
+  // No checkout, o motivo interno chega ao servidor; a rota publica a versão pública.
+  const outcome = await startReservationCheckout(await request(sessionId, 1, inactive.code), on);
+  assert.equal(outcome.kind === "REFUSED" && outcome.couponReason, "COUPON_INACTIVE");
+  assert.equal(outcome.kind === "REFUSED" && outcome.message, COUPON_INVALID_PUBLIC_MESSAGE);
+  const route = source("app/api/reservations/route.ts");
+  assert.match(route, /couponReason: publicCouponReason\(couponReason\)/);
+  assert.match(route, /console\.info\("\[coupons\] checkout_rejected", couponReason\)/);
+  const previewRoute = source("app/api/coupons/preview/route.ts");
+  assert.match(previewRoute, /console\.error\("\[coupons\] preview_unavailable", result\.log\.cause\)/);
+  assert.doesNotMatch(previewRoute + route, /console\.\w+\([^)]*(couponCode|coupon\.code|cpf|x-forwarded|x-real-ip)/i, "logs sem código, CPF ou IP");
+});
+
+test("logs da prévia: causa técnica da falha, sem mensagem do banco nem dados", async () => {
+  const id = await session();
+  const withCode = await previewCoupon({ sessionId: id, quantity: 1, couponCode: "ALMA10" }, true, async () => ({ data: null, error: { message: "connection to 10.0.0.1 failed for ALMA10", code: "08006" } }));
+  assert.deepEqual(withCode.log, { event: "PREVIEW_UNAVAILABLE", cause: "DATABASE_08006" });
+  const thrown = await previewCoupon({ sessionId: id, quantity: 1, couponCode: "ALMA10" }, true, async () => { throw new Error("socket"); });
+  assert.equal(thrown.log?.cause, "NETWORK");
+  assert.equal((await previewCoupon({ sessionId: id, quantity: 1, couponCode: "ALMA10" }, true, null)).log?.cause, "NOT_CONFIGURED");
+  assert.equal(previewFromDatabase({ ok: true, code: "X1X" }, { sessionId: id, quantity: 1, code: "X1X" }).log?.cause, "INCONSISTENT_VALUES");
+  assert.doesNotMatch(JSON.stringify(withCode), /10\.0\.0\.1|ALMA10/);
+});
+
+test("A4: cada resultado do envio diz o que vale para a chave", () => {
+  const cases: Array<[number | null, unknown, boolean, string]> = [
+    [null, null, false, "UNCERTAIN"],                                                         // rede caiu / tempo esgotado
+    [500, "<html>", false, "UNCERTAIN"],                                                      // resposta não JSON
+    [201, { checkoutUrl: "https://x", publicCode: "ABC" }, false, "READY"],
+    [200, { ok: true }, false, "UNCERTAIN"],                                                  // sucesso sem link
+    [409, { code: "CHECKOUT_PAID", message: "m" }, false, "PAID"],
+    [409, { code: "CHECKOUT_PAYMENT_CHECK", message: "m" }, true, "PAID"],
+    [409, { code: "CHECKOUT_CLOSED", retry: "NEW_KEY" }, true, "CLOSED"],
+    [409, { code: "CHECKOUT_MISMATCH", retry: "NEW_KEY" }, false, "CLOSED"],
+    [502, { code: "CHECKOUT_FAILED", retry: "NEW_KEY" }, true, "CLOSED"],
+    [409, { code: "CHECKOUT_IN_PROGRESS", retry: "SAME_KEY" }, false, "UNCERTAIN"],
+    [503, { code: "CHECKOUT_UNCERTAIN", retry: "SAME_KEY" }, false, "UNCERTAIN"],
+    [503, { message: "Não foi possível iniciar a reserva agora. Envie de novo em instantes.", retry: "SAME_KEY" }, false, "UNCERTAIN"],
+    [500, { message: "Não foi possível criar a pré-reserva." }, false, "UNCERTAIN"],          // pode ter gravado
+    [500, { message: "Resposta inválida ao criar reserva." }, false, "UNCERTAIN"],
+    // Recusas de dentro do checkout, sob a trava da chave: provam que nada existe.
+    [422, { code: "COUPON_REJECTED", couponReason: "COUPON_EXHAUSTED" }, true, "NOT_CREATED"],
+    [503, { code: "COUPON_CHECKOUT_UNAVAILABLE", retry: "SAME_KEY" }, true, "NOT_CREATED"],
+    [409, { code: "INSUFFICIENT_SPOTS", remainingSpots: 1 }, true, "NOT_CREATED"],
+    [409, { code: "SESSION_UNAVAILABLE" }, true, "NOT_CREATED"],
+    [409, { code: "IDEMPOTENCY_CONFLICT" }, true, "NOT_CREATED"],
+    // Recusas de antes do checkout: nada criado neste envio, mas não provam nada sobre o anterior.
+    [400, { errors: { cpf: "CPF inválido." } }, false, "NOT_CREATED"],
+    [400, { errors: { cpf: "CPF inválido." } }, true, "UNCERTAIN"],
+    [409, { code: "COUPONS_DISABLED" }, false, "NOT_CREATED"],
+    [409, { code: "COUPONS_DISABLED" }, true, "UNCERTAIN"],
+    [409, { code: "EVENT_BOOKING_CLOSED" }, true, "UNCERTAIN"],
+    [503, { code: "RESERVATIONS_UNAVAILABLE" }, false, "NOT_CREATED"],
+    [503, { code: "RESERVATIONS_UNAVAILABLE" }, true, "UNCERTAIN"],
+  ];
+  for (const [status, payload, previous, expected] of cases) {
+    assert.equal(classifyAttempt(status, payload, previous), expected, JSON.stringify([status, payload, previous]));
+  }
+  const route = source("app/api/reservations/route.ts");
+  assert.equal(route.match(/code: "RESERVATIONS_UNAVAILABLE"/g)?.length, 2, "as duas recusas de antes do checkout ganham código");
+  assert.match(route, /code: "IDEMPOTENCY_CONFLICT"/);
+});
+
+test("A4: tentativa guardada no navegador só com chave, cupom e quantidade; vence com a pré-reserva", () => {
+  const now = Date.parse("2026-12-05T12:00:00Z");
+  const key = crypto.randomUUID();
+  const stored: StoredAttempt = { key, couponCode: "ALMA10", quantity: 2, expiresAt: now + ATTEMPT_TTL_MS };
+  assert.deepEqual(Object.keys(stored).sort(), ["couponCode", "expiresAt", "key", "quantity"]);
+  assert.deepEqual(parseStoredAttempt(JSON.stringify(stored), now), stored);
+  assert.equal(parseStoredAttempt(JSON.stringify(stored), now + ATTEMPT_TTL_MS), null, "vencida");
+  for (const raw of [null, "", "{", "[]", JSON.stringify({ ...stored, key: "x" }), JSON.stringify({ ...stored, quantity: 0 }), JSON.stringify({ ...stored, expiresAt: "amanhã" })]) {
+    assert.equal(parseStoredAttempt(raw, now), null, String(raw));
+  }
+  assert.equal(parseStoredAttempt(JSON.stringify({ ...stored, couponCode: "" }), now)?.couponCode, null);
+  assert.equal(ATTEMPT_TTL_MS, 135 * 60_000, "2 h de pré-reserva + 15 min");
+  assert.equal(attemptStorageKey("abc"), "alma-azul:reserva:abc");
+  // Depois do resultado: incerto e pago ficam; encerrada ou não criada apagam; pronta acompanha o prazo da reserva.
+  assert.equal(storedAfterOutcome("UNCERTAIN", stored), stored);
+  assert.equal(storedAfterOutcome("PAID", stored), stored);
+  assert.equal(storedAfterOutcome("NOT_CREATED", stored), null);
+  assert.equal(storedAfterOutcome("CLOSED", stored), null);
+  const later = new Date(now + 3 * 3_600_000).toISOString();
+  assert.equal(storedAfterOutcome("READY", stored, later)?.expiresAt, Date.parse(later) + 15 * 60_000);
+  const form = source("components/reservation/reservation-form.tsx");
+  const block = form.match(/const stored: StoredAttempt = \{[\s\S]*?\};/)?.[0] ?? "";
+  assert.match(block, /key: String\(payload\.idempotencyKey\)/);
+  assert.doesNotMatch(block, /cpf|fullName|email|phone|notes/i, "nenhum dado pessoal no navegador");
+});
+
+test("A4: o formulário trava depois de um resultado incerto e só reenvia o mesmo pedido", () => {
+  const form = source("components/reservation/reservation-form.tsx");
+  assert.match(form, /if \(submitting\.current \|\| attemptState === "PAID"\) return;/, "duplo clique e envio repetido");
+  assert.match(form, /const retrying = attemptState === "UNCERTAIN" && lastPayload\.current !== null;/);
+  assert.match(form, /payload = lastPayload\.current as Record<string, unknown>;/, "mesma chave e mesmos dados");
+  assert.match(form, /const outcome = classifyAttempt\(status, body, retrying\);/);
+  assert.match(form, /setTimeout\(\(\) => controller\.abort\(\), SUBMIT_TIMEOUT_MS\)/);
+  assert.match(form, /const SUBMIT_TIMEOUT_MS = 70_000;/, "acima do limite de 60 s da rota");
+  assert.match(form, /<fieldset disabled=\{locked\}/, "campos, cupom e quantidade travados");
+  assert.match(form, /const locked = attemptState !== "IDLE";/);
+  assert.match(form, /"Tentar novamente"/);
+  // Foco no botão só depois que ele volta a estar habilitado (verificado no navegador).
+  assert.match(form, /if \(focusSubmit > 0 && !pending\) submitButton\.current\?\.focus\(\);/);
+  assert.match(form, /href="\/acompanhar-reserva"/);
+  // Uma chave nova só depois de resposta segura.
+  assert.match(form, /if \(outcome === "UNCERTAIN"\) \{\s*\/\/[^\n]*\n\s*setAttemptState\("UNCERTAIN"\);/);
+  assert.equal(form.match(/setIdempotencyKey\(crypto\.randomUUID\(\)\)/g)?.length, 1, "um único lugar troca a chave");
+  // Recarregar e outras abas retomam a chave guardada.
+  assert.match(form, /const stored = readStoredAttempt\(storageKey\);\s*if \(stored\) \{\s*setIdempotencyKey\(stored\.key\);/);
+  assert.match(form, /window\.addEventListener\("storage", onStorage\)/);
+  assert.match(form, /if \(event\.key !== storageKey \|\| submitting\.current \|\| attemptStateRef\.current !== "IDLE"\) return;/);
+});
+
+test("A4 com o banco: link incerto, reenvio idêntico conclui sem duplicar; sem cupom na mesma chave é recusado", async () => {
+  const sessionId = await session();
+  const target = await coupon({ percent: 10, maxUses: 5 });
+  const input = await request(sessionId, 2, target.code);
+  h.gateway.failNext(new PaymentProviderError("tempo", "PROVIDER_TIMEOUT"));
+  const first = await startReservationCheckout(input, on);
+  assert.equal(first.kind, "REFUSED");
+  const firstJson = first.kind === "REFUSED" ? { code: first.code, retry: first.retry, message: first.message } : {};
+  assert.equal(classifyAttempt(503, firstJson), "UNCERTAIN", "a tela trava");
+  assert.equal(await h.count(sessionId), 1, "a reserva existe enquanto o resultado é incerto");
+  // A tela não deixa trocar o cupom; se um pedido diferente chegasse, o servidor recusaria sem criar outra.
+  const changed = await startReservationCheckout({ ...input, couponCode: null }, on);
+  assert.equal(changed.kind === "REFUSED" && changed.code, "CHECKOUT_MISMATCH");
+  assert.equal(await h.count(sessionId), 1);
+  // "Tentar novamente": o mesmo pedido conclui a mesma reserva, com um uso.
+  const retried = ready(await startReservationCheckout(input, on));
+  assert.equal(retried.body.totalCents, 12_600);
+  assert.equal(await h.count(sessionId), 1);
+  assert.equal(Number((await h.fx.one(`select count(*) as n from public.coupon_redemptions where coupon_id = $1::uuid`, [target.id])).n), 1);
+  // Várias abas com a mesma chave guardada: mesma reserva e mesmo link.
+  const tabs = await Promise.all([1, 2, 3, 4].map(() => startReservationCheckout({ ...input }, on)));
+  assert.deepEqual(new Set(tabs.map((item) => item.kind === "READY" ? item.body.checkoutUrl : item.kind)).size, 1);
+  assert.equal(await h.count(sessionId), 1);
+});
+
+test("serviço de cupons indisponível no checkout: nada criado, cupom com opção de remover e envio sem cupom segue", async () => {
+  const sessionId = await session();
+  const target = await coupon();
+  await h.fx.rows(`update public.coupon_settings set min_charge_cents = null`);
+  try {
+    const input = await request(sessionId, 1, target.code);
+    const outcome = await startReservationCheckout(input, on);
+    assert.equal(outcome.kind === "REFUSED" && outcome.code, "COUPON_CHECKOUT_UNAVAILABLE");
+    const json = outcome.kind === "REFUSED" ? { code: outcome.code, retry: outcome.retry, message: outcome.message } : {};
+    assert.equal(classifyAttempt(503, json), "NOT_CREATED");
+    assert.equal(await h.count(sessionId), 0);
+    const next = stateAfterCheckoutRefusal(applied, json, 2);
+    assert.equal(next.kind, "ERROR");
+    assert.deepEqual(couponSubmission(next, "ALMA10", 2), { ok: false, message: COUPON_FORM_MESSAGES.TEMPORARY });
+    // Removido o cupom, reserva normal com chave nova.
+    assert.equal(ready(await startReservationCheckout({ ...input, couponCode: null, idempotencyKey: crypto.randomUUID() }, on)).body.totalCents, 7_000);
+  } finally {
+    await h.fx.rows(`update public.coupon_settings set min_charge_cents = 100`);
+  }
+  const field = source("components/reservation/coupon-field.tsx");
+  assert.match(field, /state\.kind === "REJECTED" \|\| state\.kind === "ERROR" \? \(\s*<button[^>]*>Remover cupom e reservar sem desconto/);
+  assert.match(field, /disabled=\{disabled\}\s*\n\s*maxLength/, "código bloqueado durante o envio");
+  const form = source("components/reservation/reservation-form.tsx");
+  assert.match(form, /disabled=\{pending\} className=\{inputClass\}/, "quantidade bloqueada durante o envio");
+  assert.match(form, /disabled=\{pending \|\| locked\}/);
+});
+
+test("cupons desligados no meio de uma tentativa: só a chave que já tem reserva é retomada, como foi gravada", async () => {
+  const route = source("app/api/reservations/route.ts");
+  assert.match(route, /if \(!coupon\.ok && coupon\.code === "COUPONS_DISABLED"\) \{/);
+  assert.match(route, /const resumed = await existingReservationForKey\(admin, validation\.data\.idempotencyKey\);/);
+  assert.match(route, /if \(resumed === null\) return NextResponse\.json\(\{[^}]*retry: "SAME_KEY" \}, \{ status: 503 \}\);/);
+  assert.match(route, /if \(resumed\) coupon = couponFromReservationRequest\(body, true\);/);
+  assert.match(route, /\.from\("reservations"\)\.select\("id"\)\.eq\("idempotency_key", idempotencyKey\)\.maybeSingle\(\)/);
+  // Retomar uma chave existente nunca reaplica cupom nem muda valor (comportamento do checkout).
+  const sessionId = await session();
+  const target = await coupon({ maxUses: 1 });
+  const input = await request(sessionId, 2, target.code);
+  const created = ready(await startReservationCheckout(input, on));
+  await h.fx.rows(`update public.coupons set status = 'INACTIVE' where id = $1::uuid`, [target.id]);
+  const resumed = ready(await startReservationCheckout(input, on));
+  assert.deepEqual([resumed.body.checkoutUrl, resumed.body.totalCents], [created.body.checkoutUrl, created.body.totalCents]);
+  // Chave nova com o cupom: recusada (não há o que retomar).
+  const fresh = await startReservationCheckout({ ...input, idempotencyKey: crypto.randomUUID() }, on);
+  assert.equal(fresh.kind === "REFUSED" && fresh.code, "COUPON_REJECTED");
+});
+
+test("evento especial com cupom que o seleciona: prévia e checkout com o mesmo total", async () => {
+  sequence += 1;
+  const created = await h.fx.call(
+    `public.admin_create_event($1::uuid, $2::uuid, $3, 'Evento Cupom Campo', 'x', '{}'::jsonb, null, now() + interval '12 days', 210, 15000, 24)`,
+    [ADMIN, h.fx.SUNSET_CONCHA.base_id, `evento-cupom-campo-${sequence}`],
+  );
+  await h.fx.rows(`update public.special_event_settings set publication_enabled = true`);
+  await h.fx.rows(`update public.experiences set status = 'PUBLISHED' where id = $1::uuid`, [created.experienceId]);
+  await h.fx.rows(`update public.sessions set status = 'OPEN' where id = $1::uuid`, [created.sessionId]);
+  const target = await coupon({ percent: 20, scope: "SELECTED", experiences: [created.experienceId] });
+  assert.equal(await couponFieldVisible(true, rpc, created.sessionId), true);
+  const shown = await preview(created.sessionId, 2, target.code);
+  assert.equal(shown.body.ok && shown.body.coupon.totalCents, 24_000);
+  const outcome = ready(await startReservationCheckout(await request(created.sessionId, 2, target.code), on));
+  assert.equal(outcome.body.totalCents, 24_000);
+  // O cupom do evento não vale para experiência regular.
+  assert.equal((await preview(await session(), 1, target.code)).body.ok, false);
+});
+
+test("preço da turma muda entre a prévia e o envio: hoje o link sai com o valor gravado no banco, nunca com o da tela", async () => {
+  // Garantia financeira que já vale: o link e a confirmação usam o total gravado.
+  const sessionId = await session(7_000);
+  const target = await coupon({ percent: 10 });
+  const shown = await preview(sessionId, 2, target.code);
+  assert.equal(shown.body.ok && shown.body.coupon.totalCents, 12_600);
+  await h.fx.rows(`update public.sessions set price_cents = 8_000 where id = $1::uuid`, [sessionId]);
+  const outcome = ready(await startReservationCheckout(await request(sessionId, 2, target.code), on));
+  const index = h.gateway.calls.findIndex((item) => item.reservationId === outcome.body.reservationId);
+  assert.equal(h.gateway.calls[index].totalCents, outcome.body.totalCents, "link = total gravado");
+  assert.equal(outcome.body.totalCents, 14_400);
+});
+
+test("A3 (pendente de migration): divergência entre a prévia aceita e o valor atual recusa antes de criar reserva, uso ou link", { todo: "exige p_expected_total_cents em reservation_checkout_begin — aguardando autorização" }, () => {});

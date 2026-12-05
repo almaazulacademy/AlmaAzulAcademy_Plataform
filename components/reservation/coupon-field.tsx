@@ -80,6 +80,7 @@ export function CouponField({ open, onToggle, draft, onDraftChange, state, quant
                 value={draft}
                 onChange={(event) => onDraftChange(event.target.value)}
                 onKeyDown={onKeyDown}
+                disabled={disabled}
                 maxLength={COUPON_CODE_MAX_LENGTH}
                 autoComplete="off"
                 autoCapitalize="characters"

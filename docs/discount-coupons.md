@@ -180,8 +180,18 @@ As leituras (lista, detalhe, experiências) são feitas pelas páginas, no servi
 - **Prévia.** "Aplicar" (ou Enter no campo, que nunca envia a reserva) chama `POST /api/coupons/preview` com sessão, quantidade e código. A rota responde 404 com a variável desligada, 400 para pedido malformado, 422 com o motivo e a mensagem (`couponRejectionMessage`, incluindo "pelo menos N participantes"), 503 em falha do banco ou resposta fora do formato, e 200 com original, percentual, desconto e total. `no-store`. A prévia não reserva vaga nem conta uso; o desconto **nunca** é calculado no navegador — a tela só mostra os valores que o banco devolveu, e só se as contas fecharem.
 - **Quantidade.** A prévia vale para a quantidade conferida. Mudou a quantidade, ela some da tela e é conferida de novo (também quando um mínimo de participantes recusado pode passar a valer). Só a resposta mais recente vale. Enquanto confere, ou se a nova conferência recusar ou falhar, o envio fica bloqueado: o cliente confirma o novo total, corrige o código ou remove o cupom.
 - **Envio.** Só `couponCode`, e só quando há prévia válida para a quantidade atual. Código digitado e não aplicado, recusado ou com falha bloqueia o envio com "Revise o cupom de desconto antes de reservar" e foco no campo — ninguém paga o preço cheio achando que tinha desconto. O checkout (Etapa 2) confere tudo de novo e o link sai com o valor gravado.
-- **Recusa no checkout** (cupom esgotou, venceu ou foi desativado entre a prévia e o envio): o campo passa a mostrar a recusa, o resumo volta ao preço cheio e a mensagem diz que nenhuma vaga foi bloqueada.
-- **Tentativas.** Reenvio idêntico usa a mesma chave e retoma a mesma reserva. Remover ou trocar o cupom depois de um envio gera outra chave: a tentativa anterior nunca muda de cupom nem de valor (vence sozinha se não for paga). `MISMATCH`/`NEW_KEY` do servidor continua valendo.
+- **Mensagens.** Inexistente e inativo aparecem iguais ao cliente: "Cupom inválido ou indisponível." (também o motivo devolvido pela API vira `COUPON_NOT_FOUND`), para não confirmar a existência de um cupom pausado ou de teste. O motivo exato fica no banco, no painel e no log (`[coupons] preview_rejected` / `checkout_rejected`, só o motivo — nunca o código, IP, CPF ou sessão). Vencido, ainda não válido, esgotado, de outra experiência e mínimo de participantes seguem específicos, porque só valem para cupons já divulgados.
+- **Recusa no checkout** (cupom esgotou, venceu ou foi desativado entre a prévia e o envio, ou serviço de cupons indisponível): o campo passa a mostrar a recusa, o resumo volta ao preço cheio e a mensagem diz que nenhuma vaga foi bloqueada e que dá para remover o cupom.
+- **Tentativas** (`classifyAttempt`, para qualquer reserva, com ou sem cupom):
+  - **reserva criada** → tela de pagamento;
+  - **recusa definitiva ou falha antes de criar** (recusas que vêm do checkout sob a trava da chave: cupom recusado, serviço de cupons indisponível, sem vagas, turma fechada, chave de outro CPF; ou recusas antes do checkout num primeiro envio) → chave nova para o próximo envio; cupom e quantidade podem mudar;
+  - **chave encerrada pelo servidor** (`retry: NEW_KEY`: prazo acabou, dados mudaram, falha certa ao gerar o link) → chave nova;
+  - **resultado incerto** (rede caiu, 70 s sem resposta, link sendo gerado, `retry: SAME_KEY`, erro 5xx) → a mesma chave e **exatamente o mesmo pedido**: campos, cupom e quantidade travados, botão "Tentar novamente" e link para Acompanhar reserva. Depois de um incerto, uma recusa de antes do checkout (validação, cupons desligados, venda do evento fechada) não prova que a reserva anterior não existe, e o estado continua incerto;
+  - **já paga ou em conferência** → formulário travado, sem nova tentativa.
+- **Recarregar e outras abas.** A tentativa em andamento fica no navegador (`localStorage`, só chave, cupom e quantidade — nada de nome, CPF, telefone ou e-mail), por 2 h 15 min ou até o fim da pré-reserva. Recarregar ou abrir outra aba retoma a mesma chave, com aviso: os mesmos dados retomam a mesma reserva; dados diferentes recebem `MISMATCH` do servidor, que só então libera outra tentativa. Duplo clique: um pedido por vez.
+- **Cupons desligados no meio de uma tentativa.** `POST /api/reservations` com código e a variável desligada continua recusando (`COUPONS_DISABLED`), **exceto** quando a chave já tem reserva: aí retoma a reserva como foi gravada (o checkout nunca reaplica cupom numa chave existente nem muda o valor). Sem conseguir ler a chave, 503 `SAME_KEY`.
+- **Durante o envio**, código do cupom e quantidade ficam bloqueados.
+- **Pendente (A3):** se o percentual do cupom ou o preço da turma mudar entre a prévia e o envio, o checkout cobra o valor atual sem pedir nova confirmação. A proteção atômica exige mudar `reservation_checkout_begin` (migration) e aguarda autorização; ver o relatório da revisão do PR #90.
 - **Resumo lateral.** Com prévia válida: valor original riscado, "Cupom de N%", desconto e total. Sem ela, o total cheio de sempre.
 - **Acessibilidade.** Botão expansível com `aria-expanded`/`aria-controls`; rótulo "Código do cupom"; erro em `role="alert"` ligado ao campo (`aria-invalid`, `aria-describedby`); conferência e desconto anunciados em região `aria-live`; todos os botões do cupom são `type="button"`. Celular: campo e botão empilhados, alvos de 48 px; a partir de `sm`, lado a lado.
 - **Homologação local.** `pnpm homologation:coupons --formulario-cupom` (configuração `cupons-homologacao-formulario`) liga a variável só nesse processo, com banco em memória e cupons fictícios `ALMA10` (10%), `DUPLA20` (20%, mínimo 2) e `PAUSADO` (inativo), e imprime o endereço de um formulário. Sem InfinitePay configurada, o envio termina em "Não foi possível iniciar o pagamento. Nenhuma vaga ficou bloqueada."
@@ -190,11 +200,26 @@ As leituras (lista, detalhe, experiências) são feitas pelas páginas, no servi
 
 ## Valor mínimo da InfinitePay
 
-O mínimo aceito pela InfinitePay **não está confirmado** e o código não presume nenhum. Enquanto `coupon_settings.min_charge_cents` for nulo, nenhum cupom é aplicado. Antes da ativação pública:
+**Mínimo por pagamento: R$ 1,00 = 100 centavos.** Ainda **não gravado** em `coupon_settings.min_charge_cents` (nulo em produção): enquanto for nulo, a prévia responde "Cupons indisponíveis no momento" e o checkout com cupom recusa (`COUPON_CHECKOUT_UNAVAILABLE`, 503) sem criar reserva, vaga ou uso.
 
-1. Confirmar o mínimo com a InfinitePay (documentação ou suporte) para links de checkout, e se ele vale por pedido ou por item.
-2. Gravar o valor confirmado: `update public.coupon_settings set min_charge_cents = <centavos>, updated_at = now() where singleton;`
-3. Se o mínimo for por item, revisar `coupon_price_rejection` antes de ligar o checkout.
+Evidências:
+
+- **Documentação oficial** — <https://www.infinitepay.io/checkout-documentacao>, FAQ "Qual é o valor mínimo de um pagamento?": "R$ 1,00. O mínimo vale pra qualquer pagamento, inclusive links criados pela API e Pix." Valores em centavos ("R$ 10,00 = 1000 centavos"). Consultada em 01/12/2026 e de novo em 05/12/2026, com o mesmo texto. A página não traz máximo nem regra de arredondamento.
+- **Homologação real (T3/T4, 03/12/2026)** — links de 100 centavos criados com pagamento único e validade; dois Pix reais de R$ 1,00 aceitos e conferidos pela consulta (`paid=true`, `amount=100`, `paid_amount=100`), depois estornados. Resultados em [infinitepay-homologacao-real.md](infinitepay-homologacao-real.md).
+
+Como a regra se aplica (`coupon_price_rejection`, chamada pela prévia e pela pré-reserva com o cupom travado):
+
+- o unitário com desconto precisa ser de pelo menos 1 centavo, e o **total do pedido** (quantidade × unitário com desconto) maior ou igual ao mínimo — o mínimo da InfinitePay é por pagamento, e um pedido é um pagamento;
+- abaixo disso, `COUPON_BELOW_MIN_CHARGE`: o cupom não se aplica e nada é criado; o cliente vê "Com este cupom, o valor fica abaixo do mínimo aceito para pagamento.";
+- arredondamento: desconto por participante, meio centavo para cima, em aritmética inteira, igual no banco e no TypeScript; o link sai com `quantidade × unitário`, que é exatamente o total gravado (o checkout recusa se a divisão não for exata). Ex.: R$ 70,00 com 99% → R$ 0,70 por pessoa; 1 pessoa = R$ 0,70 (recusado), 2 pessoas = R$ 1,40 (aceito).
+
+Configuração futura (só com autorização, com `COUPONS_CHECKOUT_ENABLED` ainda desligada — sem efeito para clientes):
+
+1. Conferir antes: `select min_charge_cents from public.coupon_settings where singleton;` → nulo.
+2. `begin; set local lock_timeout = '5s'; update public.coupon_settings set min_charge_cents = 100, updated_at = now() where singleton; commit;`
+3. Conferir depois: o mesmo `select` → 100.
+
+Contingência: `update public.coupon_settings set min_charge_cents = null, updated_at = now() where singleton;` desliga a aplicação de cupons na hora, sem deploy — a prévia e o checkout passam a recusar códigos, reservas sem cupom seguem normais, e reservas já criadas mantêm valor e uso.
 
 ## Aplicação em produção
 

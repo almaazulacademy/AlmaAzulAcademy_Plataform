@@ -109,17 +109,34 @@ export const COUPON_REJECTIONS = [
 ] as const;
 export type CouponRejection = (typeof COUPON_REJECTIONS)[number];
 
+/**
+ * Inexistente e inativo dizem a mesma coisa ao cliente: um cupom inativo (de
+ * teste, pausado, ainda não divulgado) não pode ter a existência confirmada por
+ * quem testa códigos. O motivo exato continua no banco, no painel e nos logs.
+ *
+ * Vencido, ainda não válido, esgotado, de outra experiência e mínimo de
+ * participantes continuam específicos: só se aplicam a cupons que já foram
+ * divulgados e ajudam o cliente que tem um código de verdade. Quem tenta
+ * adivinhar códigos esbarra no limite de tentativas (PR do rate limiting).
+ */
+export const COUPON_INVALID_PUBLIC_MESSAGE = "Cupom inválido ou indisponível.";
+
 const REJECTION_MESSAGES: Record<CouponRejection, string> = {
-  COUPON_NOT_FOUND: "Cupom não encontrado.",
+  COUPON_NOT_FOUND: COUPON_INVALID_PUBLIC_MESSAGE,
   COUPON_EXPIRED: "Cupom expirado.",
   COUPON_NOT_STARTED: "Este cupom ainda não está válido.",
-  COUPON_INACTIVE: "Cupom inativo.",
+  COUPON_INACTIVE: COUPON_INVALID_PUBLIC_MESSAGE,
   COUPON_EXHAUSTED: "Cupom com limite de utilizações esgotado.",
   COUPON_NOT_ELIGIBLE: "Cupom não disponível para esta experiência.",
   COUPON_BELOW_MIN_CHARGE: "Com este cupom, o valor fica abaixo do mínimo aceito para pagamento.",
   COUPON_UNAVAILABLE: "Cupons indisponíveis no momento.",
   COUPON_MIN_QUANTITY: "Este cupom exige mais participantes nesta reserva.",
 };
+
+/** O motivo que sai para o navegador: inativo vira inexistente. */
+export function publicCouponReason(reason: CouponRejection): CouponRejection {
+  return reason === "COUPON_INACTIVE" ? "COUPON_NOT_FOUND" : reason;
+}
 
 /** O símbolo de recusa contido numa mensagem de erro do banco, ou null. */
 export function couponRejection(message: string | null | undefined): CouponRejection | null {

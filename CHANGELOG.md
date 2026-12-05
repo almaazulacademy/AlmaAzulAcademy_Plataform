@@ -4,6 +4,8 @@
 
 - **Sem migration.** O formulário de reserva ganha "Tem um cupom de desconto?": o cliente digita o código, clica em Aplicar e vê valor original, percentual, desconto e o novo total antes de reservar. Quem calcula é o banco (`preview_coupon`, pela nova `POST /api/coupons/preview`); o checkout confere tudo de novo e o link da InfinitePay sai com o valor gravado.
 - Mudou a quantidade, o desconto é conferido de novo; código não aplicado, recusado ou em conferência bloqueia o envio. Recusa no checkout (cupom esgotado depois da prévia) volta o preço ao cheio, sem bloquear vaga. Remover ou trocar o cupom depois de um envio começa outra tentativa.
+- Cupom inexistente ou inativo: "Cupom inválido ou indisponível." (o motivo exato fica no painel e no log). Resultado incerto (rede, tempo esgotado, link sendo gerado) trava o formulário e só reenvia o mesmo pedido, com a mesma chave, inclusive depois de recarregar ou em outra aba; recusa definitiva libera nova tentativa.
+- Mínimo da InfinitePay documentado: R$ 1,00 por pagamento (fonte oficial e homologação T3/T4); `min_charge_cents` continua nulo.
 - Só aparece com `COUPONS_CHECKOUT_ENABLED=true` (desligada em Production) e, em evento especial, só com cupom que o seleciona. Desligada, a página e o formulário são os de antes e a prévia responde 404. Detalhes em [docs/discount-coupons.md](docs/discount-coupons.md#campo-de-cupom-no-formulário-etapa-3).
 
 ## Cupons — checkout protegido com cupom (Etapa 2)

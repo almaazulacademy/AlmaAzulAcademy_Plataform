@@ -2,6 +2,7 @@ import { NextResponse, after } from "next/server";
 
 import { couponFromReservationRequest } from "@/lib/coupons/checkout-request";
 import { isCouponsCheckoutEnabled } from "@/lib/coupons/flags";
+import { publicCouponReason } from "@/lib/coupons/rules";
 import { eventBookingRejection, loadSessionBookingRules, type RulesQueryClient } from "@/lib/events/booking";
 import { isEventBookingOpen } from "@/lib/events/flags";
 import { getPaymentProvider } from "@/lib/payments";
@@ -50,7 +51,7 @@ function reservationError(message: string) {
   if (message.includes("INSUFFICIENT_SPOTS")) return { status: 409, code: "INSUFFICIENT_SPOTS", message: "Não há vagas suficientes para essa quantidade." };
   if (message.includes("SESSION_UNAVAILABLE")) return { status: 409, code: "SESSION_UNAVAILABLE", message: "Essa sessão não está mais disponível." };
   if (message.includes("EXPERIENCE_UNAVAILABLE")) return { status: 409, code: "EXPERIENCE_UNAVAILABLE", message: "Esta experiência ainda não está com reservas abertas." };
-  if (message.includes("IDEMPOTENCY_CONFLICT")) return { status: 409, code: null, message: "Atualize a página e tente novamente." };
+  if (message.includes("IDEMPOTENCY_CONFLICT")) return { status: 409, code: "IDEMPOTENCY_CONFLICT", message: "Atualize a página e tente novamente." };
   return { status: 500, code: null, message: "Não foi possível criar a pré-reserva." };
 }
 
@@ -70,16 +71,38 @@ async function remainingSpotsNow(client: NonNullable<ReturnType<typeof getSupaba
   }
 }
 
+/**
+ * A chave já tem reserva? `true`/`false`, ou `null` quando não deu para ler —
+ * aí nada é decidido às cegas e o cliente envia de novo.
+ */
+async function existingReservationForKey(client: NonNullable<ReturnType<typeof getSupabaseAdminClient>>, idempotencyKey: string) {
+  try {
+    const found = await client.from("reservations").select("id").eq("idempotency_key", idempotencyKey).maybeSingle();
+    return found.error ? null : Boolean(found.data);
+  } catch {
+    return null;
+  }
+}
+
 export async function POST(request: Request) {
   const body: unknown = await request.json().catch(() => null);
   const validation = validateReservationInput(body);
   if (!validation.success) return NextResponse.json({ errors: validation.errors }, { status: 400 });
 
   const admin = getSupabaseAdminClient();
-  if (!admin) return NextResponse.json({ message: "Sistema de reservas ainda não configurado." }, { status: 503 });
+  // `RESERVATIONS_UNAVAILABLE`: recusa antes do checkout — este envio não criou nada.
+  if (!admin) return NextResponse.json({ message: "Sistema de reservas ainda não configurado.", code: "RESERVATIONS_UNAVAILABLE" }, { status: 503 });
 
   // Só o código do cupom vem do navegador; desligado, um código enviado é recusado.
-  const coupon = couponFromReservationRequest(body, isCouponsCheckoutEnabled());
+  let coupon = couponFromReservationRequest(body, isCouponsCheckoutEnabled());
+  if (!coupon.ok && coupon.code === "COUPONS_DISABLED") {
+    // Cupons desligados no meio de uma tentativa: a chave que já tem reserva é
+    // retomada como foi gravada (o checkout nunca reaplica cupom numa chave
+    // existente nem muda o valor). Chave sem reserva continua recusada.
+    const resumed = await existingReservationForKey(admin, validation.data.idempotencyKey);
+    if (resumed === null) return NextResponse.json({ message: "Não foi possível conferir sua tentativa agora. Envie de novo em instantes.", retry: "SAME_KEY" }, { status: 503 });
+    if (resumed) coupon = couponFromReservationRequest(body, true);
+  }
   if (!coupon.ok) {
     return NextResponse.json({ message: coupon.message, code: coupon.code, errors: { [coupon.field]: coupon.message } }, { status: coupon.status });
   }
@@ -94,7 +117,7 @@ export async function POST(request: Request) {
     rules = await loadSessionBookingRules(admin as unknown as RulesQueryClient, input.sessionId);
   } catch (error) {
     console.error("Falha ao conferir as regras da sessão:", error instanceof Error ? error.message : "erro desconhecido");
-    return NextResponse.json({ message: "Não foi possível iniciar a reserva agora. Tente novamente em instantes." }, { status: 503 });
+    return NextResponse.json({ message: "Não foi possível iniciar a reserva agora. Tente novamente em instantes.", code: "RESERVATIONS_UNAVAILABLE" }, { status: 503 });
   }
   const rejection = eventBookingRejection(rules, input.quantity, isEventBookingOpen());
   if (rejection) {
@@ -147,10 +170,12 @@ export async function POST(request: Request) {
   }
   if (outcome.kind === "REFUSED") {
     const { status, message, code, retry, couponReason, minQuantity } = outcome;
+    // Motivo exato só no log (inativo aparece ao cliente como inválido); nunca o código do cupom.
+    if (couponReason) console.info("[coupons] checkout_rejected", couponReason);
     return NextResponse.json({
       message, ...(code ? { code } : {}), ...(retry ? { retry } : {}),
       // Recusa do cupom: nada foi criado; o motivo e o mínimo exigido ajudam a tela.
-      ...(couponReason ? { couponReason, errors: { couponCode: message } } : {}),
+      ...(couponReason ? { couponReason: publicCouponReason(couponReason), errors: { couponCode: message } } : {}),
       ...(minQuantity !== undefined ? { minQuantity } : {}),
     }, { status });
   }

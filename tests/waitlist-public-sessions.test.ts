@@ -241,7 +241,7 @@ test("formulário: nunca sem vaga; corrida entre a página e o envio só muda a 
   assert.match(form, /const quantityOptions = reservationQuantityOptions\(spots\);/);
   assert.match(form, /if \(soldOut \|\| quantityOptions\.length === 0\) \{/);
   assert.doesNotMatch(form, /Math\.min\(session\.remainingSpots/);
-  assert.match(form, /resolveReservationConflict\(payload, waitlistEnabled\)/);
+  assert.match(form, /resolveReservationConflict\(body, waitlistEnabled\)/, "a resposta da API (o pedido agora se chama payload)");
   assert.match(form, /waitlistEnabled = false/, "desligado por padrão");
   // O envio continua o mesmo: mesma rota, mesma validação, mesma chave.
   assert.match(form, /fetch\("\/api\/reservations", \{ method: "POST"/);

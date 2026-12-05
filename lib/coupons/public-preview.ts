@@ -11,7 +11,7 @@
  * banco — o formulário também não mostra o campo.
  */
 
-import { COUPON_REJECTIONS, couponRejectionMessage, isValidCouponCode, normalizeCouponCode, type CouponRejection } from "./rules.ts";
+import { COUPON_INVALID_PUBLIC_MESSAGE, COUPON_REJECTIONS, couponRejectionMessage, isValidCouponCode, normalizeCouponCode, publicCouponReason, type CouponRejection } from "./rules.ts";
 
 const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 export const PREVIEW_QUANTITY_MAX = 20;
@@ -35,7 +35,12 @@ export type PreviewBody =
   | { ok: true; coupon: CouponPreview }
   | { ok: false; reason: PreviewRejection | "TEMPORARY" | "INVALID_REQUEST" | "DISABLED"; message: string; minQuantity?: number };
 
-export type PreviewResponse = { status: number; body: PreviewBody };
+/**
+ * `log` é só para o servidor: o motivo exato (inclusive "inativo") e a causa de
+ * uma falha. Nunca leva código do cupom, IP, CPF ou sessão.
+ */
+export type PreviewLog = { event: "PREVIEW_REJECTED" | "PREVIEW_UNAVAILABLE"; reason?: string; cause?: string };
+export type PreviewResponse = { status: number; body: PreviewBody; log?: PreviewLog };
 
 export const PREVIEW_MESSAGES = {
   SESSION_UNAVAILABLE: "Esta turma não está mais disponível para reserva.",
@@ -56,18 +61,25 @@ export function parsePreviewRequest(body: unknown): { ok: true; value: PreviewRe
   if (typeof value.couponCode !== "string") return invalid;
   const code = normalizeCouponCode(value.couponCode);
   if (!code) return { ok: false, response: { status: 422, body: { ok: false, reason: "COUPON_NOT_FOUND", message: PREVIEW_MESSAGES.EMPTY } } };
-  // Formato impossível: nem consulta o banco.
-  if (!isValidCouponCode(code)) return { ok: false, response: rejected("COUPON_NOT_FOUND") };
+  // Formato impossível: nem consulta o banco, e responde como um código inexistente.
+  if (!isValidCouponCode(code)) return { ok: false, response: { status: 422, body: { ok: false, reason: "COUPON_NOT_FOUND", message: COUPON_INVALID_PUBLIC_MESSAGE } } };
   return { ok: true, value: { sessionId: value.sessionId, quantity: value.quantity, code } };
 }
 
 function rejected(reason: PreviewRejection, minQuantity?: number): PreviewResponse {
-  const message = reason === "SESSION_UNAVAILABLE" ? PREVIEW_MESSAGES.SESSION_UNAVAILABLE : couponRejectionMessage(reason, minQuantity);
-  return { status: 422, body: { ok: false, reason, message, ...(reason === "COUPON_MIN_QUANTITY" && minQuantity ? { minQuantity } : {}) } };
+  if (reason === "SESSION_UNAVAILABLE") {
+    return { status: 422, body: { ok: false, reason, message: PREVIEW_MESSAGES.SESSION_UNAVAILABLE }, log: { event: "PREVIEW_REJECTED", reason } };
+  }
+  const visible = publicCouponReason(reason);
+  return {
+    status: 422,
+    body: { ok: false, reason: visible, message: couponRejectionMessage(visible, minQuantity), ...(visible === "COUPON_MIN_QUANTITY" && minQuantity ? { minQuantity } : {}) },
+    log: { event: "PREVIEW_REJECTED", reason },
+  };
 }
 
-export function temporaryFailure(): PreviewResponse {
-  return { status: 503, body: { ok: false, reason: "TEMPORARY", message: PREVIEW_MESSAGES.TEMPORARY } };
+export function temporaryFailure(cause = "UNKNOWN"): PreviewResponse {
+  return { status: 503, body: { ok: false, reason: "TEMPORARY", message: PREVIEW_MESSAGES.TEMPORARY }, log: { event: "PREVIEW_UNAVAILABLE", cause } };
 }
 
 const isCount = (value: unknown, min = 0): value is number => typeof value === "number" && Number.isInteger(value) && value >= min;
@@ -78,15 +90,15 @@ const isCount = (value: unknown, min = 0): value is number => typeof value === "
  * desconto que o banco não confirmou por inteiro.
  */
 export function previewFromDatabase(data: unknown, request: PreviewRequest): PreviewResponse {
-  if (!data || typeof data !== "object") return temporaryFailure();
+  if (!data || typeof data !== "object") return temporaryFailure("MALFORMED_RESPONSE");
   const row = data as Record<string, unknown>;
   if (row.ok === false) {
     const reason = String(row.reason ?? "");
     if (reason === "SESSION_UNAVAILABLE") return rejected("SESSION_UNAVAILABLE");
-    if (!(COUPON_REJECTIONS as readonly string[]).includes(reason)) return temporaryFailure();
+    if (!(COUPON_REJECTIONS as readonly string[]).includes(reason)) return temporaryFailure("UNKNOWN_REASON");
     return rejected(reason as CouponRejection, isCount(row.minQuantity, 1) ? row.minQuantity : undefined);
   }
-  if (row.ok !== true) return temporaryFailure();
+  if (row.ok !== true) return temporaryFailure("MALFORMED_RESPONSE");
   const coupon = {
     code: row.code, percentOff: row.percentOff, minQuantity: row.minQuantity, quantity: row.quantity,
     originalUnitPriceCents: row.originalUnitPriceCents, unitPriceCents: row.unitPriceCents,
@@ -101,23 +113,28 @@ export function previewFromDatabase(data: unknown, request: PreviewRequest): Pre
     && coupon.originalTotalCents === coupon.originalUnitPriceCents * request.quantity
     && coupon.totalCents === coupon.unitPriceCents * request.quantity
     && coupon.discountCents === (coupon.originalTotalCents as number) - (coupon.totalCents as number);
-  if (!consistent) return temporaryFailure();
+  if (!consistent) return temporaryFailure("INCONSISTENT_VALUES");
   return { status: 200, body: { ok: true, coupon: coupon as CouponPreview } };
 }
 
-type Rpc = (name: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { message: string } | null }>;
+type Rpc = (name: string, args: Record<string, unknown>) => PromiseLike<{ data: unknown; error: { message: string; code?: string } | null }>;
+
+/** Código técnico do erro (Postgres/PostgREST), nunca a mensagem, que pode conter dados. */
+function errorCause(error: { code?: string }) {
+  return typeof error.code === "string" && /^[A-Z0-9]{1,12}$/.test(error.code) ? `DATABASE_${error.code}` : "DATABASE_ERROR";
+}
 
 /** A prévia inteira: pedido → banco → resposta. Erro do banco ou da rede vira 503. */
 export async function previewCoupon(body: unknown, checkoutEnabled: boolean, rpc: Rpc | null): Promise<PreviewResponse> {
   if (!checkoutEnabled) return { status: 404, body: { ok: false, reason: "DISABLED", message: PREVIEW_MESSAGES.DISABLED } };
   const parsed = parsePreviewRequest(body);
   if (!parsed.ok) return parsed.response;
-  if (!rpc) return temporaryFailure();
+  if (!rpc) return temporaryFailure("NOT_CONFIGURED");
   try {
     const { data, error } = await rpc("preview_coupon", { p_session_id: parsed.value.sessionId, p_quantity: parsed.value.quantity, p_code: parsed.value.code });
-    if (error) return temporaryFailure();
+    if (error) return temporaryFailure(errorCause(error));
     return previewFromDatabase(data, parsed.value);
   } catch {
-    return temporaryFailure();
+    return temporaryFailure("NETWORK");
   }
 }
