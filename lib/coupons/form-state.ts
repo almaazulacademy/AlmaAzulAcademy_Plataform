@@ -9,6 +9,9 @@
  * - código digitado e não aplicado, recusado ou com falha na conferência
  *   bloqueia o envio: o cliente aplica, corrige ou remove — nunca paga o preço
  *   cheio achando que tinha desconto;
+ * - muitas tentativas (429) ou limite indisponível: o cupom mostra a espera e o
+ *   cliente pode remover o cupom e reservar sem desconto — exceto com uma
+ *   tentativa incerta pendente, que só se resolve com a mesma chave;
  * - só o código vai para `POST /api/reservations`, com o total que a tela
  *   mostrou (`expectedTotalCents`) apenas para o banco conferir; valores são do
  *   banco. Divergiu, nada é cobrado: o cliente vê o novo total e confirma;
@@ -36,6 +39,7 @@ export const COUPON_FORM_MESSAGES = {
   TEMPORARY: "Não foi possível validar o cupom agora. Confira sua conexão e tente de novo.",
   PRICE_CHANGED: "O valor mudou. Aplique o cupom de novo para conferir o novo total.",
   FORM_ALERT: "Revise o cupom de desconto antes de reservar.",
+  RATE_LIMITED: "Muitas tentativas de cupom. Aguarde alguns minutos ou continue sua reserva sem desconto.",
 } as const;
 
 /** A prévia confirmada para esta quantidade, ou null. Só ela vira desconto na tela. */
@@ -108,6 +112,8 @@ export function stateFromPreview(status: number | null, payload: unknown, code: 
     return { kind: "REJECTED", code, quantity, reason: payload.reason, message: payload.message, ...(isCount(payload.minQuantity, 1) ? { minQuantity: payload.minQuantity } : {}) };
   }
   if (status === 404) return { kind: "REJECTED", code, quantity, reason: "COUPON_UNAVAILABLE", message: "Cupons indisponíveis no momento." };
+  // Limite de tentativas: nada é conferido de novo sozinho; o cliente espera ou remove o cupom.
+  if (status === 429) return { kind: "REJECTED", code, quantity, reason: "COUPON_RATE_LIMITED", message: rateLimitMessage(payload) };
   const message = isRecord(payload) && typeof payload.message === "string" && status !== null && status < 500 ? payload.message : COUPON_FORM_MESSAGES.TEMPORARY;
   return { kind: "ERROR", code, quantity, message };
 }
@@ -124,10 +130,17 @@ export function stateAfterCheckoutRefusal(state: CouponFieldState, payload: unkn
     return { kind: "REJECTED", code: state.coupon.code, quantity, reason: payload.couponReason, message, ...(isCount(payload.minQuantity, 1) ? { minQuantity: payload.minQuantity } : {}) };
   }
   if (payload.code === "COUPONS_DISABLED") return { kind: "REJECTED", code: state.coupon.code, quantity, reason: "COUPON_UNAVAILABLE", message };
+  if (payload.code === "COUPON_RATE_LIMITED") return { kind: "REJECTED", code: state.coupon.code, quantity, reason: "COUPON_RATE_LIMITED", message: rateLimitMessage(payload) };
+  if (payload.code === "COUPON_RATE_LIMIT_UNAVAILABLE") return { kind: "ERROR", code: state.coupon.code, quantity, message };
   // Serviço de cupons indisponível antes de criar a reserva: nada ficou preso,
   // então o cliente pode tentar de novo ou remover o cupom e seguir sem desconto.
   if (payload.code === "COUPON_CHECKOUT_UNAVAILABLE") return { kind: "ERROR", code: state.coupon.code, quantity, message };
   return state;
+}
+
+/** A mensagem do 429 (com o tempo de espera quando o servidor informa). */
+function rateLimitMessage(payload: unknown) {
+  return isRecord(payload) && typeof payload.message === "string" && payload.message ? payload.message : COUPON_FORM_MESSAGES.RATE_LIMITED;
 }
 
 export function formatBRL(cents: number) {
@@ -183,6 +196,9 @@ export function classifyAttempt(status: number | null, payload: unknown, previou
     return isPreview(payload.preview) ? "REPRICED" : "UNCERTAIN";
   }
   if (PROVEN_NOT_CREATED.has(code)) return "NOT_CREATED";
+  // Limite de cupom (429) ou limite indisponível (503): recusa antes do checkout. Prova
+  // que este envio não criou nada, mas não diz nada sobre uma tentativa anterior incerta.
+  if (code === "COUPON_RATE_LIMITED" || code === "COUPON_RATE_LIMIT_UNAVAILABLE") return previousUncertain ? "UNCERTAIN" : "NOT_CREATED";
   if (payload.retry === "SAME_KEY") return "UNCERTAIN";
   if (status >= 500 && code !== "RESERVATIONS_UNAVAILABLE") return "UNCERTAIN";
   // Recusa antes do checkout (validação, cupons desligados, evento, regras): este envio não criou nada.
