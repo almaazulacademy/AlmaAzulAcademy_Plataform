@@ -226,7 +226,7 @@ test("página de reserva: formulário só com vaga; esgotada diz Esgotado só co
   assert.match(page, /const waitlistEnabled = isWaitlistPublicEnabled\(\);/);
   assert.match(page, /waitlistEnabled && supabase && !session && upcoming && !comingSoon/);
   assert.match(page, /!isSessionBookable\(item\)/);
-  assert.match(page, /<ReservationForm session=\{session\} waitlistEnabled=\{waitlistEnabled\} waitlistSignup=\{waitlistSignup\} \/>/);
+  assert.match(page, /<ReservationForm session=\{session\} waitlistEnabled=\{waitlistEnabled\} waitlistSignup=\{waitlistSignup\} couponField=\{couponField\} \/>/);
   // A ordem dos estados: formulário (com vaga), esgotado, em breve, indisponível.
   const order = ["<ReservationForm", ") : soldOut ? (", ") : comingSoon ? (", "Sessão indisponível"].map((marker) => page.indexOf(marker));
   assert.ok(order.every((index) => index > 0), JSON.stringify(order));
@@ -241,7 +241,7 @@ test("formulário: nunca sem vaga; corrida entre a página e o envio só muda a 
   assert.match(form, /const quantityOptions = reservationQuantityOptions\(spots\);/);
   assert.match(form, /if \(soldOut \|\| quantityOptions\.length === 0\) \{/);
   assert.doesNotMatch(form, /Math\.min\(session\.remainingSpots/);
-  assert.match(form, /resolveReservationConflict\(payload, waitlistEnabled\)/);
+  assert.match(form, /resolveReservationConflict\(body, waitlistEnabled\)/, "a resposta da API (o pedido agora se chama payload)");
   assert.match(form, /waitlistEnabled = false/, "desligado por padrão");
   // O envio continua o mesmo: mesma rota, mesma validação, mesma chave.
   assert.match(form, /fetch\("\/api\/reservations", \{ method: "POST"/);

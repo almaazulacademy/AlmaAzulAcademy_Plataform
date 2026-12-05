@@ -234,9 +234,11 @@ test("código: maiúsculas, sem espaços nas pontas, 3 a 32 de A–Z, 0–9 e h�
 
 test("mensagens: cada recusa do banco vira o texto do cliente", () => {
   assert.equal(couponRejection("COUPON_EXHAUSTED"), "COUPON_EXHAUSTED");
-  assert.equal(couponRejectionMessage(couponRejection('ERROR: COUPON_NOT_FOUND')!), "Cupom não encontrado.");
+  // Etapa 3: inexistente e inativo dizem o mesmo ao cliente; o motivo exato segue no banco.
+  assert.equal(couponRejectionMessage(couponRejection('ERROR: COUPON_NOT_FOUND')!), "Cupom inválido ou indisponível.");
   assert.equal(couponRejectionMessage("COUPON_EXPIRED"), "Cupom expirado.");
-  assert.equal(couponRejectionMessage("COUPON_INACTIVE"), "Cupom inativo.");
+  assert.equal(couponRejectionMessage("COUPON_INACTIVE"), "Cupom inválido ou indisponível.");
+  assert.equal(couponRejection("COUPON_INACTIVE"), "COUPON_INACTIVE", "o motivo interno continua distinto");
   assert.equal(couponRejectionMessage("COUPON_NOT_ELIGIBLE"), "Cupom não disponível para esta experiência.");
   assert.equal(couponRejection("INSUFFICIENT_SPOTS"), null);
   assert.equal(couponAdminError('duplicate key value violates unique constraint "coupons_code_key"').status, 409);

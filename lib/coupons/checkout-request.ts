@@ -27,3 +27,25 @@ export function couponFromReservationRequest(body: unknown, checkoutEnabled: boo
   }
   return { ok: true, code };
 }
+
+/** Teto do total esperado: 20 participantes × R$ 5.000,00, muito acima de qualquer turma. */
+export const EXPECTED_TOTAL_MAX_CENTS = 10_000_000;
+
+export type ExpectedTotalRequest =
+  | { ok: true; value: number | null }
+  | { ok: false; status: 400; code: "INVALID_EXPECTED_TOTAL"; message: string };
+
+/**
+ * `expectedTotalCents`: o total que o formulário mostrou com o cupom. Só
+ * condição de consistência — o banco compara com o que gravar e nunca o usa
+ * para calcular. Ausente vira `null` (o banco não cria reserva nova sem ele);
+ * presente, precisa ser inteiro em centavos entre 1 e o teto.
+ */
+export function expectedTotalFromRequest(body: unknown): ExpectedTotalRequest {
+  const raw = body && typeof body === "object" ? (body as Record<string, unknown>).expectedTotalCents : undefined;
+  if (raw === undefined || raw === null) return { ok: true, value: null };
+  if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1 || raw > EXPECTED_TOTAL_MAX_CENTS) {
+    return { ok: false, status: 400, code: "INVALID_EXPECTED_TOTAL", message: "Não foi possível conferir o valor da reserva. Atualize a página e tente de novo." };
+  }
+  return { ok: true, value: raw };
+}

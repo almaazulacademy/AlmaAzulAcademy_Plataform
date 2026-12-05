@@ -1,5 +1,6 @@
 import { CalendarDays, Clock3, Ticket, Users } from "lucide-react";
 
+import type { CouponPreview } from "@/lib/coupons/public-preview";
 import type { EventBookingContext } from "@/lib/events/booking";
 import type { BookingSession } from "@/lib/reservations/types";
 import { buildSessionChoice } from "@/lib/sessions/choice";
@@ -17,9 +18,31 @@ function formatPrice(cents: number) {
  * a primeira coisa que o cliente lê antes de pagar. Data e horário saem de
  * `buildSessionChoice`, ou seja, do `starts_at` desta sessão.
  */
-export function ReservationSummary({ session, quantity = 1, event }: { session: BookingSession; quantity?: number; event?: EventBookingContext }) {
+/**
+ * Total da reserva. Com cupom, só a prévia que o servidor conferiu para esta
+ * quantidade (`coupon`); sem ela, o preço cheio de sempre.
+ */
+function SummaryTotal({ label, fullCents, coupon }: { label: string; fullCents: number; coupon?: CouponPreview | null }) {
+  if (!coupon) {
+    return (
+      <div className="mt-8 flex items-center justify-between border-t border-white/15 pt-6">
+        <span className="text-sm text-white/55">{label}</span>
+        <strong className="text-xl">{formatPrice(fullCents)}</strong>
+      </div>
+    );
+  }
+  return (
+    <div className="mt-8 space-y-2 border-t border-white/15 pt-6 text-sm">
+      <p className="flex items-center justify-between gap-4 text-white/55"><span>Valor original</span><s>{formatPrice(coupon.originalTotalCents)}</s></p>
+      <p className="flex items-center justify-between gap-4 text-sand"><span>Cupom de {coupon.percentOff}%</span><span>− {formatPrice(coupon.discountCents)}</span></p>
+      <p className="flex items-center justify-between gap-4 pt-2"><span className="text-white/55">{label}</span><strong className="text-xl">{formatPrice(coupon.totalCents)}</strong></p>
+    </div>
+  );
+}
+
+export function ReservationSummary({ session, quantity = 1, event, coupon }: { session: BookingSession; quantity?: number; event?: EventBookingContext; coupon?: CouponPreview | null }) {
   const choice = buildSessionChoice(session);
-  if (event) return <EventSummary session={session} quantity={quantity} event={event} />;
+  if (event) return <EventSummary session={session} quantity={quantity} event={event} coupon={coupon} />;
 
   return (
     <aside className="rounded-4xl bg-ink p-7 text-white sm:p-9 lg:sticky lg:top-32">
@@ -46,7 +69,7 @@ export function ReservationSummary({ session, quantity = 1, event }: { session: 
         </p>
         <p className="flex items-center gap-3">
           <Ticket aria-hidden="true" className="size-4 shrink-0 text-sand" />
-          {formatPrice(session.priceCents)} por pessoa
+          {formatPrice(coupon?.originalUnitPriceCents ?? session.priceCents)} por pessoa
         </p>
         <p className="flex items-center gap-3">
           <Users aria-hidden="true" className="size-4 shrink-0 text-sand" />
@@ -54,10 +77,7 @@ export function ReservationSummary({ session, quantity = 1, event }: { session: 
         </p>
       </div>
 
-      <div className="mt-8 flex items-center justify-between border-t border-white/15 pt-6">
-        <span className="text-sm text-white/55">Total para {quantity} {quantity === 1 ? "pessoa" : "pessoas"}</span>
-        <strong className="text-xl">{formatPrice(session.priceCents * quantity)}</strong>
-      </div>
+      <SummaryTotal label={`Total para ${quantity} ${quantity === 1 ? "pessoa" : "pessoas"}`} fullCents={session.priceCents * quantity} coupon={coupon} />
     </aside>
   );
 }
@@ -66,7 +86,7 @@ export function ReservationSummary({ session, quantity = 1, event }: { session: 
  * Resumo do ingresso de um evento especial: deixa claro que é um ingresso
  * único com a programação completa, antes do pagamento.
  */
-function EventSummary({ session, quantity, event }: { session: BookingSession; quantity: number; event: EventBookingContext }) {
+function EventSummary({ session, quantity, event, coupon }: { session: BookingSession; quantity: number; event: EventBookingContext; coupon?: CouponPreview | null }) {
   return (
     <aside className="rounded-4xl bg-ink p-7 text-white sm:p-9 lg:sticky lg:top-32">
       <p className="text-xs font-semibold uppercase tracking-[0.2em] text-sand">Resumo do ingresso</p>
@@ -109,7 +129,7 @@ function EventSummary({ session, quantity, event }: { session: BookingSession; q
       <div className="mt-7 space-y-4 border-t border-white/15 pt-7 text-sm text-white/75">
         <p className="flex items-center gap-3">
           <Ticket aria-hidden="true" className="size-4 shrink-0 text-sand" />
-          {formatPrice(session.priceCents)} por participante
+          {formatPrice(coupon?.originalUnitPriceCents ?? session.priceCents)} por participante
         </p>
         <p className="flex items-center gap-3">
           <Users aria-hidden="true" className="size-4 shrink-0 text-sand" />
@@ -119,10 +139,7 @@ function EventSummary({ session, quantity, event }: { session: BookingSession; q
 
       {event.cancellationShort ? <p className="mt-6 text-xs leading-5 text-white/60">{event.cancellationShort}</p> : null}
 
-      <div className="mt-8 flex items-center justify-between border-t border-white/15 pt-6">
-        <span className="text-sm text-white/55">Total para {quantity} {quantity === 1 ? "participante" : "participantes"}</span>
-        <strong className="text-xl">{formatPrice(session.priceCents * quantity)}</strong>
-      </div>
+      <SummaryTotal label={`Total para ${quantity} ${quantity === 1 ? "participante" : "participantes"}`} fullCents={session.priceCents * quantity} coupon={coupon} />
     </aside>
   );
 }

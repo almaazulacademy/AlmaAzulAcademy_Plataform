@@ -387,7 +387,8 @@ test("só o servidor executa; a trilha não guarda link nem dado pessoal; motor 
   // Etapa 2: só o código do cupom entra, atrás da variável; nenhum valor vem do navegador.
   assert.match(route, /couponFromReservationRequest\(body, isCouponsCheckoutEnabled\(\)\)/);
   assert.doesNotMatch(route, /totalCents: body|unitPriceCents: body|body\.(totalCents|unitPriceCents|percentOff|discount)/);
-  assert.match(source("components/reservation/reservation-form.tsx"), /payload\.retry === "NEW_KEY"\) setIdempotencyKey\(crypto\.randomUUID\(\)\)/);
+  // Etapa 3: `retry: NEW_KEY` vira o resultado CLOSED (`classifyAttempt`), que troca a chave.
+  assert.match(source("components/reservation/reservation-form.tsx"), /outcome === "CLOSED" \|\| outcome === "NOT_CREATED"\) setIdempotencyKey\(crypto\.randomUUID\(\)\)/);
 });
 
 test("preflight, postcheck e rollback", async () => {

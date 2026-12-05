@@ -1,8 +1,22 @@
 # Changelog
 
+## Cupons — valor conferido no checkout (Etapa 3.1, A3)
+
+- **Migration `202612090001` (aplicada em produção em 05/12/2026, 13:10 BRT; postcheck OK):** nenhum link de pagamento sai com valor diferente do que o cliente viu. O formulário manda o total da prévia (`expectedTotalCents`), que o banco só compara, na mesma transação, com o total que acabou de gravar. Diferente: nada é criado (reserva, vaga, uso, link) e o cliente vê "O valor da sua reserva foi atualizado. Confira o novo total antes de continuar." com o novo total, e precisa confirmar.
+- Chave que já tem reserva mantém o valor gravado: reenvio igual devolve o mesmo link; valor diferente mostra o gravado sem mudar nada. Checkout com cupom sem o valor não cria reserva nova (nem pela função antiga); sem cupom, nada muda.
+- Preflight, postcheck, rollback e ordem de publicação em [docs/discount-coupons.md](docs/discount-coupons.md#valor-conferido-no-checkout-etapa-31-a3).
+
+## Cupons — campo de desconto no formulário público (Etapa 3)
+
+- **Sem migration.** O formulário de reserva ganha "Tem um cupom de desconto?": o cliente digita o código, clica em Aplicar e vê valor original, percentual, desconto e o novo total antes de reservar. Quem calcula é o banco (`preview_coupon`, pela nova `POST /api/coupons/preview`); o checkout confere tudo de novo e o link da InfinitePay sai com o valor gravado.
+- Mudou a quantidade, o desconto é conferido de novo; código não aplicado, recusado ou em conferência bloqueia o envio. Recusa no checkout (cupom esgotado depois da prévia) volta o preço ao cheio, sem bloquear vaga. Remover ou trocar o cupom depois de um envio começa outra tentativa.
+- Cupom inexistente ou inativo: "Cupom inválido ou indisponível." (o motivo exato fica no painel e no log). Resultado incerto (rede, tempo esgotado, link sendo gerado) trava o formulário e só reenvia o mesmo pedido, com a mesma chave, inclusive depois de recarregar ou em outra aba; recusa definitiva libera nova tentativa.
+- Mínimo da InfinitePay documentado: R$ 1,00 por pagamento (fonte oficial e homologação T3/T4); `min_charge_cents` continua nulo.
+- Só aparece com `COUPONS_CHECKOUT_ENABLED=true` (desligada em Production) e, em evento especial, só com cupom que o seleciona. Desligada, a página e o formulário são os de antes e a prévia responde 404. Detalhes em [docs/discount-coupons.md](docs/discount-coupons.md#campo-de-cupom-no-formulário-etapa-3).
+
 ## Cupons — checkout protegido com cupom (Etapa 2)
 
-- **Migration `202612080001` (não aplicada):** o checkout com link protegido passa a criar a reserva com cupom dentro da mesma trava da chave de idempotência. O banco valida o cupom e grava o valor com desconto; o link da InfinitePay sai com esse valor, com pagamento único e validade de 120 min. Só funções mudam; nenhuma tabela ou linha.
+- **Migration `202612080001`, aplicada em produção em 04/12/2026 (postcheck OK, #89 = `228b17f`):** o checkout com link protegido passa a criar a reserva com cupom dentro da mesma trava da chave de idempotência. O banco valida o cupom e grava o valor com desconto; o link da InfinitePay sai com esse valor, com pagamento único e validade de 120 min. Só funções mudam; nenhuma tabela ou linha.
 - A mesma tentativa repetida devolve a mesma reserva sem outro uso; com outro cupom, sem cupom ou com dados diferentes é recusada. Falhas, expiração, pagamento tardio, cancelamento, remarcação e estornos seguem as regras de uso que já existiam.
 - `POST /api/reservations` aceita só o código do cupom, e só com `COUPONS_CHECKOUT_ENABLED=true` (desligada em Production; com ela desligada, um código enviado é recusado). Sem campo público ainda. Detalhes, publicação e rollback em [docs/discount-coupons.md](docs/discount-coupons.md#checkout-protegido-com-cupom-etapa-2).
 
