@@ -2,7 +2,7 @@
 
 ## Cupons — limite de tentativas
 
-- **Migration `202612100001` (não aplicada):** a prévia do cupom e o checkout com cupom passam a ter um limite por origem (IP gravado pela Vercel, IPv6 por /64, guardado só como HMAC): 10 códigos recusados ou 60 pedidos a cada 15 minutos. Acima disso, 429 com `Retry-After` e "Muitas tentativas de cupom. Aguarde alguns minutos ou continue sua reserva sem desconto."
+- **Migration `202612100001` (aplicada em produção em 07/12/2026, 19:16 BRT; postcheck OK):** a prévia do cupom e o checkout com cupom passam a ter um limite por origem (IP gravado pela Vercel, IPv6 por /64, guardado só como HMAC): 10 códigos recusados ou 60 pedidos a cada 15 minutos. Acima disso, 429 com `Retry-After` e "Muitas tentativas de cupom. Aguarde alguns minutos ou continue sua reserva sem desconto."
 - O mesmo balde vale para as duas rotas; contagem atômica no Postgres, sem trava durante o link da InfinitePay. Reserva sem cupom e retomada de uma reserva já criada nunca passam pelo limite. Limite indisponível: cupom recusado (503), nunca sem proteção.
 - Detalhes, WAF da Vercel e publicação em [docs/discount-coupons.md](docs/discount-coupons.md#limite-de-tentativas-de-cupom).
 
