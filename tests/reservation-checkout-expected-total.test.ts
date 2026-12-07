@@ -42,7 +42,7 @@ const session = (price = 7_000, capacity = 20) => h.fx.makeSession(h.fx.IMERSAO.
 
 /** O que a tela mostraria: a prévia real do servidor. */
 async function shown(sessionId: string, quantity: number, code: string): Promise<CouponPreview> {
-  const answer = await previewCoupon({ sessionId, quantity, couponCode: code }, true, rpc);
+  const answer = await previewCoupon({ sessionId, quantity, couponCode: code }, true, rpc, crypto.randomUUID());
   assert.equal(answer.body.ok, true, JSON.stringify(answer.body));
   if (!answer.body.ok) throw new Error();
   return answer.body.coupon;

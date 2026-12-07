@@ -51,7 +51,7 @@ async function coupon(options: { percent?: number; minQuantity?: number; maxUses
   return { id: created.id as string, code };
 }
 const session = (price = 7_000, capacity = 20) => h.fx.makeSession(h.fx.IMERSAO.id, { price, capacity });
-const preview = (sessionId: string, quantity: number, couponCode: unknown) => previewCoupon({ sessionId, quantity, couponCode }, true, rpc);
+const preview = (sessionId: string, quantity: number, couponCode: unknown) => previewCoupon({ sessionId, quantity, couponCode }, true, rpc, crypto.randomUUID());
 
 async function onSaleEvent() {
   sequence += 1;
@@ -149,7 +149,7 @@ test("prévia: turma fechada, mínimo de cobrança ainda não gravado e falhas v
   const failing = async () => ({ data: null, error: { message: "connection reset" } });
   const throwing = async () => { throw new Error("rede"); };
   for (const port of [failing, throwing, null]) {
-    const result = await previewCoupon({ sessionId: open, quantity: 1, couponCode: target.code }, true, port);
+    const result = await previewCoupon({ sessionId: open, quantity: 1, couponCode: target.code }, true, port, crypto.randomUUID());
     assert.equal(result.status, 503);
     assert.equal(result.body.ok, false);
   }
@@ -166,7 +166,7 @@ test("prévia: pedido malformado é recusado antes do banco", async () => {
   const counting = async () => { calls += 1; return { data: null, error: null }; };
   const id = crypto.randomUUID();
   for (const body of [null, {}, { sessionId: "x", quantity: 1, couponCode: "A1B" }, { sessionId: id, quantity: 0, couponCode: "A1B" }, { sessionId: id, quantity: 21, couponCode: "A1B" }, { sessionId: id, quantity: 1.5, couponCode: "A1B" }, { sessionId: id, quantity: 1, couponCode: 10 }]) {
-    assert.equal((await previewCoupon(body, true, counting)).status, 400, JSON.stringify(body));
+    assert.equal((await previewCoupon(body, true, counting, crypto.randomUUID())).status, 400, JSON.stringify(body));
   }
   assert.equal(parsePreviewRequest({ sessionId: id, quantity: 1, couponCode: "a" }).ok, false, "formato impossível nem chega ao banco");
   assert.equal(calls, 0);
@@ -181,7 +181,7 @@ test("COUPONS_CHECKOUT_ENABLED desligada: prévia 404 sem tocar no banco, campo 
   const counting = async () => { calls += 1; return { data: true, error: null }; };
   const sessionId = await session();
   const target = await coupon();
-  assert.deepEqual(await previewCoupon({ sessionId, quantity: 1, couponCode: target.code }, false, counting), {
+  assert.deepEqual(await previewCoupon({ sessionId, quantity: 1, couponCode: target.code }, false, counting, crypto.randomUUID()), {
     status: 404, body: { ok: false, reason: "DISABLED", message: "Cupons indisponíveis no momento." },
   });
   assert.equal(await couponFieldVisible(false, counting, sessionId), false);
@@ -423,11 +423,11 @@ test("A2: inexistente e inativo são indistinguíveis para o cliente; o motivo e
 
 test("logs da prévia: causa técnica da falha, sem mensagem do banco nem dados", async () => {
   const id = await session();
-  const withCode = await previewCoupon({ sessionId: id, quantity: 1, couponCode: "ALMA10" }, true, async () => ({ data: null, error: { message: "connection to 10.0.0.1 failed for ALMA10", code: "08006" } }));
+  const withCode = await previewCoupon({ sessionId: id, quantity: 1, couponCode: "ALMA10" }, true, async () => ({ data: null, error: { message: "connection to 10.0.0.1 failed for ALMA10", code: "08006" } }), crypto.randomUUID());
   assert.deepEqual(withCode.log, { event: "PREVIEW_UNAVAILABLE", cause: "DATABASE_08006" });
-  const thrown = await previewCoupon({ sessionId: id, quantity: 1, couponCode: "ALMA10" }, true, async () => { throw new Error("socket"); });
+  const thrown = await previewCoupon({ sessionId: id, quantity: 1, couponCode: "ALMA10" }, true, async () => { throw new Error("socket"); }, crypto.randomUUID());
   assert.equal(thrown.log?.cause, "NETWORK");
-  assert.equal((await previewCoupon({ sessionId: id, quantity: 1, couponCode: "ALMA10" }, true, null)).log?.cause, "NOT_CONFIGURED");
+  assert.equal((await previewCoupon({ sessionId: id, quantity: 1, couponCode: "ALMA10" }, true, null, crypto.randomUUID())).log?.cause, "NOT_CONFIGURED");
   assert.equal(previewFromDatabase({ ok: true, code: "X1X" }, { sessionId: id, quantity: 1, code: "X1X" }).log?.cause, "INCONSISTENT_VALUES");
   assert.doesNotMatch(JSON.stringify(withCode), /10\.0\.0\.1|ALMA10/);
 });

@@ -229,7 +229,8 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
     if (outcome === "UNCERTAIN") {
       // Nada de chave nova nem dados novos até uma resposta segura.
       setAttemptState("UNCERTAIN");
-      setMessage(serverMessage && isRecord(body) && body.retry === "SAME_KEY" ? `${serverMessage} ${ATTEMPT_MESSAGES.UNCERTAIN}` : ATTEMPT_MESSAGES.UNCERTAIN);
+      const explained = isRecord(body) && (body.retry === "SAME_KEY" || body.code === "COUPON_RATE_LIMITED" || body.code === "COUPON_RATE_LIMIT_UNAVAILABLE");
+      setMessage(serverMessage && explained ? `${serverMessage} ${ATTEMPT_MESSAGES.UNCERTAIN}` : ATTEMPT_MESSAGES.UNCERTAIN);
       setFocusSubmit((value) => value + 1);
       return;
     }
@@ -267,10 +268,12 @@ export function ReservationForm({ session, waitlistEnabled = false, waitlistSign
       return;
     }
     // Recusa do cupom (esgotou desde a prévia, venceu, serviço indisponível...): nada foi reservado; o preço volta ao cheio na tela.
-    if (couponField && (typeof body.couponReason === "string" || body.code === "COUPONS_DISABLED" || body.code === "COUPON_CHECKOUT_UNAVAILABLE")) {
+    if (couponField && (typeof body.couponReason === "string" || body.code === "COUPONS_DISABLED" || body.code === "COUPON_CHECKOUT_UNAVAILABLE" || body.code === "COUPON_RATE_LIMITED" || body.code === "COUPON_RATE_LIMIT_UNAVAILABLE")) {
       setCoupon((current) => stateAfterCheckoutRefusal(current, body, quantity));
       setCouponOpen(true);
-      setMessage(`${serverMessage || COUPON_FORM_MESSAGES.REJECTED} Nenhuma vaga foi bloqueada. Você pode remover o cupom e reservar sem desconto.`);
+      // A mensagem do limite já orienta a seguir sem desconto.
+      const limit = body.code === "COUPON_RATE_LIMITED" || body.code === "COUPON_RATE_LIMIT_UNAVAILABLE";
+      setMessage(limit ? `${serverMessage} Nenhuma vaga foi bloqueada.` : `${serverMessage || COUPON_FORM_MESSAGES.REJECTED} Nenhuma vaga foi bloqueada. Você pode remover o cupom e reservar sem desconto.`);
       return;
     }
     const conflict = status === 409 ? resolveReservationConflict(body, waitlistEnabled) : { kind: "MESSAGE" as const };

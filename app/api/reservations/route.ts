@@ -2,6 +2,7 @@ import { NextResponse, after } from "next/server";
 
 import { couponFromReservationRequest, expectedTotalFromRequest } from "@/lib/coupons/checkout-request";
 import { isCouponsCheckoutEnabled } from "@/lib/coupons/flags";
+import { couponClientIdentifier, guardCouponCheckout, rejectionCounts, settleCouponAttempt } from "@/lib/coupons/rate-limit";
 import { publicCouponReason } from "@/lib/coupons/rules";
 import { eventBookingRejection, loadSessionBookingRules, type RulesQueryClient } from "@/lib/events/booking";
 import { isEventBookingOpen } from "@/lib/events/flags";
@@ -95,11 +96,13 @@ export async function POST(request: Request) {
 
   // Só o código do cupom vem do navegador; desligado, um código enviado é recusado.
   let coupon = couponFromReservationRequest(body, isCouponsCheckoutEnabled());
+  let keyHasReservation: boolean | null = null;
   if (!coupon.ok && coupon.code === "COUPONS_DISABLED") {
     // Cupons desligados no meio de uma tentativa: a chave que já tem reserva é
     // retomada como foi gravada (o checkout nunca reaplica cupom numa chave
     // existente nem muda o valor). Chave sem reserva continua recusada.
     const resumed = await existingReservationForKey(admin, validation.data.idempotencyKey);
+    keyHasReservation = resumed;
     if (resumed === null) return NextResponse.json({ message: "Não foi possível conferir sua tentativa agora. Envie de novo em instantes.", retry: "SAME_KEY" }, { status: 503 });
     if (resumed) coupon = couponFromReservationRequest(body, true);
   }
@@ -111,83 +114,109 @@ export async function POST(request: Request) {
   if (!expected.ok) return NextResponse.json({ message: expected.message, code: expected.code }, { status: expected.status });
   const input = { ...validation.data, ...(coupon.code ? { couponCode: coupon.code, expectedTotalCents: expected.value } : {}) };
 
-  // Evento especial: a venda só existe com EVENT_BOOKING_OPEN, e o pedido
-  // respeita o máximo de participantes do evento. Decidido aqui, no servidor,
-  // antes de qualquer vaga ser bloqueada — o botão da página não é a barreira.
-  // Experiência regular segue exatamente como antes.
-  let rules;
+  // Limite de tentativas de cupom (o mesmo balde da prévia). Só para chave nova
+  // com cupom: retomar uma reserva já criada nunca é bloqueado — a retomada
+  // devolve a reserva como foi gravada e não avalia código novo (outro código
+  // dá MISMATCH). Sem cupom, nada disto roda.
+  const guard = await guardCouponCheckout({
+    couponCode: coupon.code,
+    keyHasReservation: async () => keyHasReservation ?? existingReservationForKey(admin, input.idempotencyKey),
+    rpc: (name, args) => admin.rpc(name, args),
+    client: couponClientIdentifier(request.headers),
+  });
+  if (guard.kind === "RESPOND") {
+    console[guard.log.level](guard.log.event, guard.log.detail);
+    return NextResponse.json(guard.body, { status: guard.status, headers: guard.headers });
+  }
+  const ticket = guard.ticket;
+  // Código recusado conta no limite; qualquer outro fim devolve a recusa presumida.
+  let couponRejected = false;
+  const reserve = async () => {
+    // Evento especial: a venda só existe com EVENT_BOOKING_OPEN, e o pedido
+    // respeita o máximo de participantes do evento. Decidido aqui, no servidor,
+    // antes de qualquer vaga ser bloqueada — o botão da página não é a barreira.
+    // Experiência regular segue exatamente como antes.
+    let rules;
+    try {
+      rules = await loadSessionBookingRules(admin as unknown as RulesQueryClient, input.sessionId);
+    } catch (error) {
+      console.error("Falha ao conferir as regras da sessão:", error instanceof Error ? error.message : "erro desconhecido");
+      return NextResponse.json({ message: "Não foi possível iniciar a reserva agora. Tente novamente em instantes.", code: "RESERVATIONS_UNAVAILABLE" }, { status: 503 });
+    }
+    const rejection = eventBookingRejection(rules, input.quantity, isEventBookingOpen());
+    if (rejection) {
+      return NextResponse.json(
+        { message: rejection.message, code: rejection.code, ...(rejection.field ? { errors: { [rejection.field]: rejection.message } } : {}) },
+        { status: rejection.status },
+      );
+    }
+
+    const origin = publicOrigin();
+    let outcome;
+    try {
+      outcome = await startReservationCheckout(input, {
+        rpc: (name, args) => admin.rpc(name, args),
+        storedCheckoutUrl: async (reservationId) => {
+          const existing = await admin.from("reservations").select("checkout_url").eq("id", reservationId).maybeSingle();
+          return existing.data?.checkout_url ?? null;
+        },
+        providerName: () => getPaymentProvider().name,
+        // Desligada: nada novo é chamado e o pedido à InfinitePay é o de antes.
+        linkProtection: linkProtectionEnabled(),
+        createCheckout: (created, linkOptions) => {
+          const provider = getPaymentProvider();
+          return provider.createCheckout({
+            orderId: created.reservationId,
+            description: created.experienceTitle || "Experiência Alma Azul Academy",
+            quantity: created.quantity,
+            unitPriceCents: Math.round(created.totalCents / created.quantity),
+            customer: { name: input.fullName, email: input.email, phone: input.phone },
+            returnUrl: `${origin}/pagamento/retorno`,
+            webhookUrl: `${origin}/api/payments/infinitepay/webhook`,
+            ...(linkOptions ? { linkOptions } : {}),
+          });
+        },
+      });
+    } catch (error) {
+      // Nada é cancelado às cegas: reenviar a mesma chave retoma o mesmo pedido.
+      console.error("Falha ao iniciar a reserva:", error instanceof Error ? error.name : "erro desconhecido");
+      return NextResponse.json({ message: "Não foi possível iniciar a reserva agora. Envie de novo em instantes.", retry: "SAME_KEY" }, { status: 503 });
+    }
+
+    if (outcome.kind === "CREATION_ERROR") {
+      const error = reservationError(outcome.message);
+      // Campos aditivos: `message` continua o mesmo, e nenhuma vaga foi bloqueada.
+      const remainingSpots = error.code === "INSUFFICIENT_SPOTS" ? await remainingSpotsNow(admin, input.sessionId) : undefined;
+      return NextResponse.json(
+        { message: error.message, ...(error.code ? { code: error.code } : {}), ...(typeof remainingSpots === "number" ? { remainingSpots } : {}) },
+        { status: error.status },
+      );
+    }
+    if (outcome.kind === "REFUSED") {
+      const { status, message, code, retry, couponReason, minQuantity, reservationExists, preview } = outcome;
+      couponRejected = rejectionCounts(couponReason);
+      // Motivo exato só no log (inativo aparece ao cliente como inválido); nunca o código do cupom.
+      if (couponReason) console.info("[coupons] checkout_rejected", couponReason);
+      return NextResponse.json({
+        message, ...(code ? { code } : {}), ...(retry ? { retry } : {}),
+        // Recusa do cupom: nada foi criado; o motivo e o mínimo exigido ajudam a tela.
+        ...(couponReason ? { couponReason: publicCouponReason(couponReason), errors: { couponCode: message } } : {}),
+        ...(minQuantity !== undefined ? { minQuantity } : {}),
+        // Valor atualizado: a prévia de agora (ou o valor já gravado) para o cliente conferir.
+        ...(code === "CHECKOUT_PRICE_CHANGED" ? { existing: reservationExists === true, preview: preview ?? null } : {}),
+      }, { status });
+    }
+
+    // Alguém acabou de começar a pagar: é quando existem reservas em risco para
+    // conferir. Roda depois da resposta e nunca atrasa o cliente. O cron diário
+    // do plano Hobby continua valendo como varredura de fundo.
+    if (outcome.status === 201) after(() => drainReconciliationOpportunistically());
+    return NextResponse.json(outcome.body, { status: outcome.status });
+  };
+
   try {
-    rules = await loadSessionBookingRules(admin as unknown as RulesQueryClient, input.sessionId);
-  } catch (error) {
-    console.error("Falha ao conferir as regras da sessão:", error instanceof Error ? error.message : "erro desconhecido");
-    return NextResponse.json({ message: "Não foi possível iniciar a reserva agora. Tente novamente em instantes.", code: "RESERVATIONS_UNAVAILABLE" }, { status: 503 });
+    return await reserve();
+  } finally {
+    if (ticket) await settleCouponAttempt((name, args) => admin.rpc(name, args), ticket, couponRejected);
   }
-  const rejection = eventBookingRejection(rules, input.quantity, isEventBookingOpen());
-  if (rejection) {
-    return NextResponse.json(
-      { message: rejection.message, code: rejection.code, ...(rejection.field ? { errors: { [rejection.field]: rejection.message } } : {}) },
-      { status: rejection.status },
-    );
-  }
-
-  const origin = publicOrigin();
-  let outcome;
-  try {
-    outcome = await startReservationCheckout(input, {
-      rpc: (name, args) => admin.rpc(name, args),
-      storedCheckoutUrl: async (reservationId) => {
-        const existing = await admin.from("reservations").select("checkout_url").eq("id", reservationId).maybeSingle();
-        return existing.data?.checkout_url ?? null;
-      },
-      providerName: () => getPaymentProvider().name,
-      // Desligada: nada novo é chamado e o pedido à InfinitePay é o de antes.
-      linkProtection: linkProtectionEnabled(),
-      createCheckout: (created, linkOptions) => {
-        const provider = getPaymentProvider();
-        return provider.createCheckout({
-          orderId: created.reservationId,
-          description: created.experienceTitle || "Experiência Alma Azul Academy",
-          quantity: created.quantity,
-          unitPriceCents: Math.round(created.totalCents / created.quantity),
-          customer: { name: input.fullName, email: input.email, phone: input.phone },
-          returnUrl: `${origin}/pagamento/retorno`,
-          webhookUrl: `${origin}/api/payments/infinitepay/webhook`,
-          ...(linkOptions ? { linkOptions } : {}),
-        });
-      },
-    });
-  } catch (error) {
-    // Nada é cancelado às cegas: reenviar a mesma chave retoma o mesmo pedido.
-    console.error("Falha ao iniciar a reserva:", error instanceof Error ? error.name : "erro desconhecido");
-    return NextResponse.json({ message: "Não foi possível iniciar a reserva agora. Envie de novo em instantes.", retry: "SAME_KEY" }, { status: 503 });
-  }
-
-  if (outcome.kind === "CREATION_ERROR") {
-    const error = reservationError(outcome.message);
-    // Campos aditivos: `message` continua o mesmo, e nenhuma vaga foi bloqueada.
-    const remainingSpots = error.code === "INSUFFICIENT_SPOTS" ? await remainingSpotsNow(admin, input.sessionId) : undefined;
-    return NextResponse.json(
-      { message: error.message, ...(error.code ? { code: error.code } : {}), ...(typeof remainingSpots === "number" ? { remainingSpots } : {}) },
-      { status: error.status },
-    );
-  }
-  if (outcome.kind === "REFUSED") {
-    const { status, message, code, retry, couponReason, minQuantity, reservationExists, preview } = outcome;
-    // Motivo exato só no log (inativo aparece ao cliente como inválido); nunca o código do cupom.
-    if (couponReason) console.info("[coupons] checkout_rejected", couponReason);
-    return NextResponse.json({
-      message, ...(code ? { code } : {}), ...(retry ? { retry } : {}),
-      // Recusa do cupom: nada foi criado; o motivo e o mínimo exigido ajudam a tela.
-      ...(couponReason ? { couponReason: publicCouponReason(couponReason), errors: { couponCode: message } } : {}),
-      ...(minQuantity !== undefined ? { minQuantity } : {}),
-      // Valor atualizado: a prévia de agora (ou o valor já gravado) para o cliente conferir.
-      ...(code === "CHECKOUT_PRICE_CHANGED" ? { existing: reservationExists === true, preview: preview ?? null } : {}),
-    }, { status });
-  }
-
-  // Alguém acabou de começar a pagar: é quando existem reservas em risco para
-  // conferir. Roda depois da resposta e nunca atrasa o cliente. O cron diário
-  // do plano Hobby continua valendo como varredura de fundo.
-  if (outcome.status === 201) after(() => drainReconciliationOpportunistically());
-  return NextResponse.json(outcome.body, { status: outcome.status });
 }
