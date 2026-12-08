@@ -187,6 +187,23 @@ test("a migration é aditiva: nenhuma função, tabela, coluna, gatilho ou polí
   await before.close();
 });
 
+test("contrato das RPCs de pagamento, reserva e check-in: idêntico antes e depois da migration", async () => {
+  const before = await fullDatabase({ until: PREVIOUS });
+  const names = [
+    "confirm_reservation_payment", "reconcile_reservation_payment", "admin_confirm_reservation", "create_pre_reservation",
+    "admin_register_checkin", "admin_record_payment_refund", "admin_change_reservation_session", "admin_set_reservation_standby",
+    "expire_pre_reservations", "admin_update_session", "admin_delete_session",
+  ];
+  const sql = `select p.oid::regprocedure::text as signature, md5(p.prosrc) as source, p.prosecdef as definer,
+                      coalesce(array_to_string(p.proconfig, ','), '') as config, coalesce(array_to_string(p.proacl, ','), '') as acl
+               from pg_proc p where p.pronamespace = 'public'::regnamespace and p.proname = any($1) order by 1`;
+  const a = (await before.query(sql, [names])).rows;
+  const b = await rows(sql, [names]);
+  assert.ok(a.length >= names.length);
+  assert.deepEqual(b, a);
+  await before.close();
+});
+
 test("tabelas novas: RLS ligada, sem policy e sem acesso direto de nenhum papel da API", async () => {
   for (const table of TABLES) {
     const info = await one(
@@ -215,7 +232,7 @@ test("funções novas: só as 8 RPCs executáveis pela service role; nenhuma por
      where n.nspname = 'public' and (p.proname like 'session\\_history%' or p.proname like 'admin\\_session\\_%'
        or p.proname like 'session\\_instructor%' or p.proname like 'session\\_operational%')`,
   );
-  assert.equal(functions.length, 31);
+  assert.equal(functions.length, 32);
   const executable = functions.filter((f) => f.service).map((f) => f.signature.replace(/ /g, "")).sort();
   assert.deepEqual(executable, [...RPCS].sort());
   for (const f of functions) {
@@ -710,6 +727,28 @@ test("barreira de dado pessoal: telefones, CPF e e-mail barrados; datas, horas, 
   assert.equal(await call(`public.session_instructor_evidence_is_valid($1::jsonb)`, [JSON.stringify({ kind: "CSV", note: "x".repeat(201) })]), false);
 });
 
+test("observações no limite: 2000 caracteres que viram escapes no JSON cabem na auditoria", async () => {
+  const { session } = await h.ended();
+  const heavy = "\"\\".repeat(1000); // 2000 caracteres, cada um escapado no JSON
+  const control = "\u0001".repeat(1999) + "x"; // \u0001 vira 6 bytes no JSON
+  await h.updateNotes(session, 0, heavy);
+  await h.updateNotes(session, 1, control);
+  const [, last] = await h.audit(session, "SESSION_NOTES_UPDATED");
+  assert.equal(last.metadata.previousNotes, heavy);
+  assert.equal(last.metadata.notes, control);
+});
+
+test("efeito colateral conhecido: turma sem reservas mas com histórico não é apagada pelo painel (RESTRICT)", async () => {
+  const session = await h.fx.makeSession(h.fx.IMERSAO.id, { price: h.fx.uniquePrice() });
+  await h.setInstructors(session, 0, [{ userId: INSTRUCTOR }]);
+  await rejects(call(`public.admin_delete_session($1::uuid, $2::uuid)`, [ADMIN, session]), /foreign key|violates/);
+  assert.equal((await rows(`select 1 from public.sessions where id = $1::uuid`, [session])).length, 1, "nada apagado");
+  assert.equal((await h.links(session)).length, 1);
+  // Sem histórico, a exclusão segue igual.
+  const plain = await h.fx.makeSession(h.fx.IMERSAO.id, { price: h.fx.uniquePrice() });
+  assert.equal(await call(`public.admin_delete_session($1::uuid, $2::uuid)`, [ADMIN, plain]), true);
+});
+
 // --- Lotes -------------------------------------------------------------------------------
 
 test("lote de instrutores: prévia em transação somente leitura, sem escrita e sem trava", async () => {
@@ -966,6 +1005,19 @@ test("leitura é só leitura: roda em transação somente leitura e não expira 
   await rows(`update public.reservations set created_at = now() - interval '2 hours', expires_at = now() - interval '1 hour' where id = $1::uuid`, [pre.reservationId]);
   await h.moveToPast(session, "1 day");
 
+  await h.db.exec("begin");
+  try {
+    await h.list({ scope: "ALL" }, 100, 0);
+    await h.detail(session);
+    await h.outcomeBatch([{ sessionId: session }], true);
+    await h.instructorsBatch([{ sessionId: session, expectedRevision: 0, instructors: [{ userId: INSTRUCTOR }] }], true);
+    await call(`public.admin_session_history_eligible_instructors($1::uuid, null)`, [ADMIN]);
+    // Sem identificador de transação: nada foi escrito nem travado linha a linha.
+    assert.equal(await call(`pg_current_xact_id_if_assigned()`), null);
+    assert.equal(await call(`(select count(*)::int from pg_locks where pid = pg_backend_pid() and locktype = 'advisory')`), 0);
+  } finally {
+    await h.db.exec("rollback");
+  }
   await h.db.exec("begin transaction read only");
   try {
     await h.list({ scope: "ALL" }, 100, 0);

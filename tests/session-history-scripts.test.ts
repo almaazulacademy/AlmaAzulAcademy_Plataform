@@ -65,7 +65,7 @@ test("preflight só lê e passa antes da migration; postcheck passa depois, comp
   await applyMigration(db, MIGRATION);
   const after = await diagnose(db, withBaseline(before));
   assert.deepEqual(failures(after), []);
-  assert.equal(after.NOVO_FUNCOES_COM_A_DEFINICAO_DO_REPOSITORIO.result, "31 de 31");
+  assert.equal(after.NOVO_FUNCOES_COM_A_DEFINICAO_DO_REPOSITORIO.result, "32 de 32");
 
   // Sem a linha de base colada, o postcheck não declara OK.
   const blind = await diagnose(db, POSTCHECK);

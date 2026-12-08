@@ -228,23 +228,106 @@ o texto anterior e o novo (P5).
 
 ## Concorrência e travas
 
-- Toda escrita numa turma toma `pg_advisory_xact_lock` com a chave
-  `hashtextextended('session_history:' || session_id, 0)`. Lotes tomam as chaves
-  em ordem crescente: dois lotes com as mesmas turmas em ordens diferentes não
-  entram em deadlock (testado em Postgres real).
-- Contadores de revisão só crescem: a mudança que volta ao mesmo conteúdo (ABA)
-  ainda é detectada.
-- Nenhuma RPC trava `sessions` com `FOR UPDATE`. As travas implícitas são as das
-  FKs (`FOR KEY SHARE`) na turma e nas reservas fotografadas, só pela duração da
-  RPC (uma transação curta). Efeito medido em Postgres real:
-  - outras turmas: pré-reserva, pagamento, check-in e histórico não esperam;
-  - a mesma turma: a pré-reserva (que faz `FOR UPDATE` na turma) e o check-in
-    de uma reserva sendo fotografada (que faz `FOR UPDATE` na reserva) esperam
-    até a RPC terminar e então seguem normalmente; nada é recusado. A
-    confirmação de pagamento de uma reserva sendo fotografada segue a mesma
-    regra (também `FOR UPDATE` na reserva), mas esse caso não tem teste
-    próprio;
-  - leitura do histórico nunca espera.
+### Travas explícitas
+
+Toda escrita do histórico numa turma (instrutores, situação, observações, avulsa
+ou em lote) faz, nesta ordem e antes de ler qualquer dado:
+
+1. `pg_advisory_xact_lock(hashtextextended('session_history:' || session_id, 0))`.
+   Lotes tomam as chaves em ordem crescente (`session_history_lock_many`).
+2. `session_history_lock_rows`: `FOR KEY SHARE` nas reservas **confirmadas** da
+   turma (só na situação, que fotografa reservas), em ordem de `id`, e depois
+   `FOR KEY SHARE` na turma, em ordem de `id`.
+3. Na situação, `FOR UPDATE` na linha do próprio `session_operational_records`.
+
+O passo 2 segue a ordem da plataforma: estorno, troca de turma, confirmação
+manual e reconciliação travam **a reserva e depois a turma**. Sem ele, a FK da
+fotografia travaria a turma (cabeçalho) antes das reservas (itens), na ordem
+inversa — um deadlock possível com estorno ou troca de turma na mesma turma.
+`FOR KEY SHARE` é a trava mais fraca: não bloqueia `FOR SHARE` nem
+`FOR NO KEY UPDATE`; só espera e faz esperar quem pede `FOR UPDATE` na mesma
+linha.
+
+### Travas implícitas
+
+- FKs das tabelas novas: `FOR KEY SHARE` em `sessions`, `reservations`,
+  `admin_users` (instrutor, quem atribuiu, removeu, criou, atualizou) e
+  `auth.users` (autor da auditoria), já cobertas pelo passo 2 nas duas
+  primeiras. `admin_set_instructor_active` (`FOR UPDATE` em `admin_users`) pode
+  esperar uma escrita do histórico, sem ciclo: o histórico nunca espera por ela
+  segurando outra trava que ela peça.
+- Índices únicos e gatilhos: só nas tabelas novas; os gatilhos só leem as
+  tabelas do histórico.
+- Nenhum gatilho em tabela existente; nenhuma escrita em `sessions`, reservas,
+  pagamentos ou check-ins.
+
+### Quem espera quem (mesma turma)
+
+| Operação da plataforma | Trava que pede | Espera uma escrita do histórico aberta? |
+| --- | --- | --- |
+| `create_pre_reservation` | turma `FOR UPDATE` | sim, até o commit |
+| `admin_confirm_reservation`, `reconcile_reservation_payment` | reserva, depois turma `FOR UPDATE` | sim, até o commit |
+| `confirm_reservation_payment` (webhook/retorno) | reserva, depois turma `FOR SHARE` | **não** (compatível) |
+| `admin_register_checkin`, estorno, Stand-by, troca de turma | reserva `FOR UPDATE` | só se a reserva for **confirmada e da turma em validação** |
+| leitura do histórico, prévias (`dry_run`) | nenhuma | nunca |
+
+E o inverso: se uma dessas operações está aberta, a escrita do histórico espera
+no passo 2, **antes** de fotografar. Quando segue, lê o estado já confirmado e,
+se ele mudou desde a prévia, recusa com `SESSION_DATA_CHANGED` sem gravar nada
+— nunca fotografa um estado diferente do aprovado.
+
+Turmas diferentes não se bloqueiam. Leituras e prévias não abrem transação de
+escrita (`pg_current_xact_id_if_assigned()` nulo, testado) e não tomam advisory
+lock.
+
+### Garantia × medição
+
+- **Garantia arquitetural:** a espera de uma operação da plataforma é limitada à
+  duração de uma RPC do histórico (uma transação curta, sem chamada externa);
+  nenhuma operação da plataforma é recusada por causa do histórico; sem ciclo
+  de travas com os fluxos existentes (ordem reserva → turma).
+- **Medição (Postgres 17 do CI, `t.diagnostic` no log):** lote de 100 turmas de
+  instrutores com reservas e pagamentos acontecendo; lote de 100 situações sem
+  concorrência e com check-ins. Os números variam com a máquina; os testes só
+  exigem que a espera de uma reserva fique limitada à duração do lote e que o
+  lote de 100 termine em menos de 15 s.
+- **Sob alta demanda:** um lote de 100 turmas segura as 100 turmas até o fim. As
+  pré-reservas dessas turmas esperam esse tempo; webhooks de pagamento não.
+  Lotes grandes devem rodar fora do pico; a F2 pode limitar o tamanho padrão.
+
+## Pagamentos
+
+Testado em Postgres real com os fluxos reais (`confirm_reservation_payment`,
+`reconcile_reservation_payment`, `admin_confirm_reservation`,
+`admin_record_payment_refund`), sem transação financeira real:
+
+- **Pagamento iniciado antes da validação:** a validação espera; o pagamento é
+  confirmado uma vez; a validação recusa a prévia vencida
+  (`SESSION_DATA_CHANGED`); uma nova prévia inclui o pagamento.
+- **Pagamento iniciado durante a fotografia:** a confirmação manual e a
+  reconciliação esperam o commit e seguem; o webhook não espera. O resultado é
+  idêntico ao de uma turma sem histórico (depois do início, a confirmação
+  automática recusa e a reconciliação registra `PAYMENT_AFTER_SESSION_START` —
+  regra existente, não do histórico). A fotografia fica com o estado aprovado e
+  o detalhe passa a mostrar `dataChangedSinceValidation`.
+- **Pagamento entre a prévia e a confirmação:** prévia vencida recusada; depois
+  de validada, uma confirmação posterior não altera a fotografia (cabeçalho e
+  itens); uma revisão explícita fotografa o estado novo.
+- **Pagamentos concorrentes com um lote:** sem deadlock; nenhum pagamento
+  recusado ou duplicado; capacidade intocada; o lote aplica inteiro (com as
+  impressões aprovadas) ou é recusado inteiro.
+- As RPCs de pagamento, reserva e check-in são as mesmas antes e depois da
+  migration (definição, `security definer`, configuração e permissões —
+  testado).
+
+## Efeito colateral conhecido
+
+`sessions` passa a ser referenciada com `ON DELETE RESTRICT`. Apagar pelo painel
+(`admin_delete_session`) uma turma sem reservas **mas com histórico** (vínculo de
+instrutor, observação ou situação) falha com erro de FK e nada é apagado. Turmas
+sem histórico continuam sendo apagadas. É coerente com D8 (preservar
+histórico), mas o painel hoje mostra um erro genérico nesse caso; tratar a
+mensagem fica para a F2 (sem mudar a função existente na F1).
 
 ## Dados pessoais
 
@@ -252,11 +335,44 @@ o texto anterior e o novo (P5).
 - Textos livres (motivos, observações, evidência) e todos os metadados de
   auditoria passam por `session_history_text_is_safe`: recusa `@` e qualquer
   sequência de 8 ou mais dígitos depois de descartar UUIDs, hashes, datas,
-  horas e separadores comuns de telefone/CPF. É uma barreira de melhor esforço,
-  não um detector completo.
-- Metadados de auditoria limitados a 2 KB (observações, 16 KB).
+  horas e separadores comuns de telefone/CPF. É uma **proteção complementar de
+  melhor esforço, e não uma garantia absoluta**: um nome, um endereço ou um
+  número escrito por extenso passam. A regra principal é não pedir dado pessoal
+  nesses campos.
+- Metadados de auditoria limitados a 2 KB; nas observações, que guardam o texto
+  anterior e o novo (até 2000 caracteres cada, com escapes de JSON), 32 KB.
 - O detalhe mostra nome e telefone do titular para a operação (ADMIN e
   OPERATOR); acompanhantes não recebem o contato do titular.
+
+## Revisão de segurança
+
+- **SECURITY DEFINER:** as 8 RPCs, com `search_path = public`. Todas as
+  referências a tabelas e funções são qualificadas com `public.`, e só a
+  `service_role` (servidor) e o dono executam: um objeto temporário não muda o
+  que elas leem.
+- **Permissões:** `revoke` de `public`, `anon`, `authenticated` e
+  `service_role` em tabelas e nas 32 funções; `grant execute` só das 8 RPCs à
+  `service_role`. As 24 funções internas não são chamáveis pela API. Conferido
+  no postcheck e nos testes.
+- **RLS:** ligada nas quatro tabelas, sem política: nenhum acesso direto, nem da
+  `service_role`.
+- **Papéis e identidade:** `p_actor_id` vem da sessão autenticada no servidor;
+  cada RPC confere no banco `is_active_admin` (leitura: ADMIN/OPERATOR) ou
+  `is_active_owner_admin` (escrita: ADMIN). Conta desativada perde o acesso na
+  hora.
+- **Concorrência otimista:** revisões só crescem (ABA detectado); a situação
+  exige revisão e impressão digital da prévia; o perdedor de uma disputa recebe
+  o erro de revisão, não outro.
+- **Fotografia:** totais e itens gerados no mesmo comando, conferidos por
+  gatilho (totais = soma dos itens); imutável; versões encadeadas sem buraco.
+- **Lotes:** tudo ou nada.
+- **Instrutor desativado:** o vínculo existente continua (e pode trocar de papel
+  ou ser removido); novo vínculo exige conta ativa.
+- **Limites:** até 10 instrutores por turma, motivos de 3 a 500 caracteres,
+  observações até 2000, evidência e metadados limitados em tamanho (todo
+  texto dentro deles passa pela barreira de dado pessoal).
+- **Leituras:** sem efeito colateral (não expiram pré-reservas, não tomam trava,
+  não abrem transação de escrita).
 
 ## Decisões (P1–P8)
 
@@ -306,11 +422,16 @@ gravaram em `admin_audit_log` ficam. Idempotente.
   (prévia somente leitura, vencida, limite 100, atomicidade), sugestões,
   paginação e KPIs, filtros, leitura sem expirar pré-reserva, detalhe sem
   e-mail/CPF, auditoria sem dado de cliente e regressão.
-- `tests/session-history-concurrency.test.ts` (Postgres real, só no CI):
-  8 escritas simultâneas, lotes em ordem inversa sem deadlock, check-in
-  concorrente com a fotografia, check-in aberto durante a fotografia, travas
-  sobre pré-reserva, pagamento e check-in, fila do advisory lock e leitura
-  durante escrita.
+- `tests/session-history-concurrency.test.ts` (Postgres real, obrigatório no
+  CI): 8 escritas simultâneas, lotes em ordem inversa sem deadlock, fila do
+  advisory lock, prévia e leituras durante escrita aberta (só estado
+  confirmado, sem espera, sem transação de escrita), check-in concorrente,
+  aberto antes e durante a fotografia, ordem das travas (reserva → turma),
+  estorno + troca de turma + check-in reais contra a validação, os quatro
+  cenários de pagamento, travas sobre pré-reserva, pagamento e check-in em
+  turmas futuras e em outras turmas, e medições com lotes de 100 turmas. A
+  espera por trava é verificada em `pg_locks` (trava pedida e não concedida),
+  não por tempo.
 - `tests/session-history-scripts.test.ts` (PGlite): preflight, postcheck
   (inclusive detectando mudança inesperada) e rollback (recusa com dados,
   volta à linha de base, idempotente).

@@ -73,7 +73,7 @@ with new_tables(name) as (
               then 'FALHOU' else 'OK' end
   union all
   select 'FUNCOES_NOVAS_AINDA_AUSENTES',
-         (select count(*)::text from new_functions) || ' de 31 já existem'
+         (select count(*)::text from new_functions) || ' de 32 já existem'
            || coalesce(' | ' || (select string_agg(proname, ', ' order by proname) from new_functions), ''),
          case when exists (select 1 from new_functions) then 'FALHOU' else 'OK' end
   union all

@@ -22,11 +22,11 @@ with preflight(functions, tables, privileges, triggers) as (
     ('public.admin_session_history_detail(uuid,uuid)', '87ca0be772b598afc7b8bc26e0a4de38', true),
     ('public.admin_session_history_eligible_instructors(uuid,text)', '5c17d31cd3beca9738bc585222e26e01', true),
     ('public.admin_session_history_list(uuid,jsonb,integer,integer)', '218e50ef0d5ea6326986e784c04a4f9e', true),
-    ('public.admin_session_instructors_batch(uuid,jsonb,boolean,text,uuid)', 'a067aaa6c9e3efbcdfba8fb08877b801', true),
-    ('public.admin_session_instructors_set(uuid,uuid,integer,jsonb,text)', '415fea77efd91ac0d05a9f9f9af3c02f', true),
-    ('public.admin_session_notes_update(uuid,uuid,integer,text)', 'f807850f32f45577bc330c085b79be8f', true),
-    ('public.admin_session_outcome_batch(uuid,jsonb,boolean,uuid)', '1349084b48cdc91f375c6042665a3767', true),
-    ('public.admin_session_outcome_record(uuid,uuid,text,text,integer,text,text)', '29846a7719d50864c7f24b6d2f2ea952', true),
+    ('public.admin_session_instructors_batch(uuid,jsonb,boolean,text,uuid)', '3d88d04ae5a55273a36081ff845ddc36', true),
+    ('public.admin_session_instructors_set(uuid,uuid,integer,jsonb,text)', 'be7f623cd813c3042d07f0b7dce8b3ce', true),
+    ('public.admin_session_notes_update(uuid,uuid,integer,text)', '70ff633ae47fc2bea75c8cfc1da84a6b', true),
+    ('public.admin_session_outcome_batch(uuid,jsonb,boolean,uuid)', '296114b839a408567d8fbb3ec49314b6', true),
+    ('public.admin_session_outcome_record(uuid,uuid,text,text,integer,text,text)', '51728be7f08fbbbdfe97e0bd55f64f0d', true),
     ('public.session_history_apply_instructors(uuid,uuid,integer,jsonb,text,text,uuid,boolean)', 'fcaecac6578fdde30db434254b450d69', false),
     ('public.session_history_audit(uuid,text,uuid,text,jsonb,integer)', '2dc18b64650ecf7004f33489f0f86369', false),
     ('public.session_history_batch_sessions(jsonb)', 'b64f5c4a6c96ca74d5d23a6700be3dd2', false),
@@ -39,6 +39,7 @@ with preflight(functions, tables, privileges, triggers) as (
     ('public.session_history_lock(uuid)', 'b00a22b22307cdf09ed8a2dd1fdf6416', false),
     ('public.session_history_lock_key(uuid)', '6c89c84bb57a9e59f7a1b7650de05e5d', false),
     ('public.session_history_lock_many(uuid[])', '5e06e2697d5def30e75364e5a722b419', false),
+    ('public.session_history_lock_rows(uuid[],boolean)', 'f2fb81b8cad11b8f6ccd59f129d3cab7', false),
     ('public.session_history_outcome_preview(uuid,text,text,integer,text,text)', '383be80c16795f73a7a6efff55a00715', false),
     ('public.session_history_parse_instructors(jsonb,boolean)', 'a3b37440caac6a7958c07ef3e982c6d5', false),
     ('public.session_history_record_outcome(uuid,uuid,text,text,integer,text,text,uuid)', '184d47dae06041806c8485aac25eef3c', false),
@@ -125,7 +126,7 @@ with preflight(functions, tables, privileges, triggers) as (
               then 'OK' else 'ATENCAO' end
   union all
   select 'NOVO_FUNCOES_COM_A_DEFINICAO_DO_REPOSITORIO',
-         (select count(*) filter (where found = hash and fixed_path)::text || ' de 31'
+         (select count(*) filter (where found = hash and fixed_path)::text || ' de 32'
                  || coalesce(' | diferentes: ' || string_agg(regexp_replace(sig, '^public\.|\(.*$', '', 'g') || '=' || coalesce(found, 'AUSENTE'), ', ')
                                                   filter (where found is distinct from hash or not fixed_path), '')
           from current_state),
@@ -134,10 +135,10 @@ with preflight(functions, tables, privileges, triggers) as (
   select 'NOVO_PERMISSOES_DAS_FUNCOES',
          (select count(*) filter (where not has_function_privilege('anon', oid, 'execute') and not has_function_privilege('authenticated', oid, 'execute')
                                     and has_function_privilege('service_role', oid, 'execute') = server and (definer or not server))::text
-                 || ' de 31 corretas (8 RPCs só da service role, 23 internas sem acesso)' from current_state where oid is not null),
+                 || ' de 32 corretas (8 RPCs só da service role, 24 internas sem acesso)' from current_state where oid is not null),
          case when (select count(*) filter (where not has_function_privilege('anon', oid, 'execute') and not has_function_privilege('authenticated', oid, 'execute')
                                     and has_function_privilege('service_role', oid, 'execute') = server and (definer or not server))
-                    from current_state where oid is not null) = 31 then 'OK' else 'FALHOU' end
+                    from current_state where oid is not null) = 32 then 'OK' else 'FALHOU' end
   union all
   select 'NOVO_GATILHOS',
          (select count(*)::text from expected_triggers e

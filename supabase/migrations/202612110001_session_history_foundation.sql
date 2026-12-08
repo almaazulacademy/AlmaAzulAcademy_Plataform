@@ -21,9 +21,13 @@
 --   * Toda escrita numa turma toma `pg_advisory_xact_lock` com a chave da turma.
 --     Lotes tomam as chaves em ordem crescente do valor da chave: ordem
 --     determinística, sem deadlock entre lotes nem entre lote e escrita avulsa.
---   * Nenhuma RPC daqui trava `sessions` com FOR UPDATE (a pré-reserva trava essa
---     linha). As únicas travas implícitas são as das FKs (FOR KEY SHARE na
---     sessão e nas reservas referenciadas), mantidas só pela duração da RPC.
+--   * Nenhuma RPC daqui trava `sessions` ou `reservations` com FOR UPDATE. As
+--     únicas travas nessas tabelas são FOR KEY SHARE — as mesmas que as FKs das
+--     tabelas novas tomariam —, adquiridas de propósito ANTES de gravar e na
+--     ordem da plataforma: reservas confirmadas (por id) e depois turmas (por
+--     id). É a ordem do estorno, da troca de turma, da confirmação manual e da
+--     reconciliação (reserva → turma; turmas por id), o que evita deadlock com
+--     elas. Ficam só pela duração da RPC. Leitura e prévia não travam nada.
 --   * Controle otimista por contadores monotônicos (instructors_revision,
 --     outcome_revision, notes_revision): o cliente envia o valor que viu; se
 --     mudou, a RPC recusa. Como o contador só cresce, um estado que muda e volta
@@ -1169,6 +1173,31 @@ begin
 end;
 $$;
 
+-- Trava, com FOR KEY SHARE, as linhas que as FKs do histórico vão referenciar,
+-- antes de qualquer gravação e na ordem usada pela plataforma: primeiro as
+-- reservas confirmadas das turmas (por id), depois as turmas (por id). Sem isso,
+-- a FK da fotografia travaria a turma antes das reservas — o inverso do estorno
+-- e da troca de turma —, e os lotes travariam as turmas na ordem dos itens.
+create or replace function public.session_history_lock_rows(p_session_ids uuid[], p_with_reservations boolean)
+returns void
+language plpgsql
+volatile
+set search_path = public
+as $$
+begin
+  if p_with_reservations then
+    perform 1 from public.reservations r
+    where r.session_id = any(p_session_ids) and r.status = 'CONFIRMED'
+    order by r.id
+    for key share;
+  end if;
+  perform 1 from public.sessions s
+  where s.id = any(p_session_ids)
+  order by s.id
+  for key share;
+end;
+$$;
+
 -- 5. RPCs de leitura (ADMIN e OPERATOR) -----------------------------------------
 
 create or replace function public.admin_session_history_list(
@@ -1615,6 +1644,7 @@ begin
     raise exception 'ADMIN_FORBIDDEN' using errcode = '42501';
   end if;
   perform public.session_history_lock(p_session_id);
+  perform public.session_history_lock_rows(array[p_session_id], false);
   return public.session_history_apply_instructors(
     p_actor_id, p_session_id, p_expected_revision, p_instructors, p_reason, 'MANUAL', null, false);
 end;
@@ -1659,6 +1689,7 @@ begin
 
   if not p_dry_run then
     perform public.session_history_lock_many(ids);
+    perform public.session_history_lock_rows(ids, false);
   end if;
 
   -- Primeira passada, só leitura: revalida cada item sob as travas.
@@ -1715,6 +1746,7 @@ begin
     raise exception 'ADMIN_FORBIDDEN' using errcode = '42501';
   end if;
   perform public.session_history_lock(p_session_id);
+  perform public.session_history_lock_rows(array[p_session_id], true);
   return public.session_history_record_outcome(
     p_actor_id, p_session_id, p_outcome, p_not_held_reason, p_expected_revision, p_expected_fingerprint, p_revision_reason, null);
 end;
@@ -1758,6 +1790,7 @@ begin
 
   if not p_dry_run then
     perform public.session_history_lock_many(ids);
+    perform public.session_history_lock_rows(ids, true);
   end if;
 
   for item in select value from jsonb_array_elements(p_items) loop
@@ -1826,6 +1859,7 @@ begin
   end if;
 
   perform public.session_history_lock(p_session_id);
+  perform public.session_history_lock_rows(array[p_session_id], false);
   select * into rec from public.session_operational_records where session_id = p_session_id;
   if p_expected_revision is null or p_expected_revision <> coalesce(rec.notes_revision, 0) then
     raise exception 'SESSION_NOTES_CHANGED' using errcode = 'P0001',
@@ -1844,10 +1878,11 @@ begin
   where session_id = p_session_id
   returning notes_revision into new_revision;
 
-  -- Histórico das observações (P5): texto anterior e novo, já validados.
+  -- Histórico das observações (P5): texto anterior e novo, já validados. O limite
+  -- de 32 KB comporta dois textos de 2000 caracteres mesmo com escapes do JSON.
   perform public.session_history_audit(p_actor_id, 'SESSION_NOTES_UPDATED', p_session_id, null,
     jsonb_build_object('sessionId', p_session_id, 'revision', new_revision,
-                       'previousNotes', rec.admin_notes, 'notes', notes), 16384);
+                       'previousNotes', rec.admin_notes, 'notes', notes), 32768);
 
   return jsonb_build_object('sessionId', p_session_id, 'revision', new_revision, 'changed', true);
 end;
@@ -1888,6 +1923,7 @@ begin
     'public.session_history_record_outcome(uuid, uuid, text, text, integer, text, text, uuid)',
     'public.session_history_batch_sessions(jsonb)',
     'public.session_history_lock_many(uuid[])',
+    'public.session_history_lock_rows(uuid[], boolean)',
     'public.admin_session_history_list(uuid, jsonb, integer, integer)',
     'public.admin_session_history_detail(uuid, uuid)',
     'public.admin_session_history_eligible_instructors(uuid, text)',

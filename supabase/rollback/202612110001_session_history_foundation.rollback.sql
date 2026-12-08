@@ -1,6 +1,6 @@
 -- ROLLBACK de `202612110001_session_history_foundation.sql`.
 --
--- Remove só o que a F1 criou: as 8 RPCs, as 23 funções internas e as quatro
+-- Remove só o que a F1 criou: as 8 RPCs, as 24 funções internas e as quatro
 -- tabelas do histórico. Nenhuma tabela, coluna, função, gatilho ou política que
 -- já existia é tocada; turmas, reservas, pagamentos e check-ins ficam como estão.
 --
@@ -59,6 +59,7 @@ drop table if exists public.session_operational_snapshots;
 drop table if exists public.session_instructors;
 
 -- Funções internas, depois das tabelas que as usam em gatilhos e restrições.
+drop function if exists public.session_history_lock_rows(uuid[], boolean);
 drop function if exists public.session_history_lock_many(uuid[]);
 drop function if exists public.session_history_batch_sessions(jsonb);
 drop function if exists public.session_history_record_outcome(uuid, uuid, text, text, integer, text, text, uuid);
