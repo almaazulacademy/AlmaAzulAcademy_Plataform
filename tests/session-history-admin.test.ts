@@ -569,6 +569,23 @@ test("papéis: ADMIN e OPERATOR leem; INSTRUCTOR, desconhecido e admin desativad
   }
 });
 
+test("limitação documentada: instrutor que vira OPERATOR some das opções do filtro, mas o vínculo continua na lista", async () => {
+  const PROMOTED = "c0000000-0000-4000-8000-0000000000b4";
+  await rows(`insert into auth.users (id, email) values ($1::uuid, 'promovido@teste.local') on conflict do nothing`, [PROMOTED]);
+  await rows(`insert into public.admin_users (user_id, display_name, role, is_active) values ($1::uuid, 'Instrutora Promovida Fictícia', 'INSTRUCTOR', true) on conflict do nothing`, [PROMOTED]);
+  const { session } = await sessionAt("2025-06-03T13:00:00Z");
+  await setInstructors(session, 0, [{ userId: PROMOTED }]);
+  await rows(`update public.admin_users set role = 'OPERATOR' where user_id = $1::uuid`, [PROMOTED]);
+
+  const options = await fetchHistoryInstructorOptions(admin.client as never);
+  assert.ok(!options.some((o) => o.userId === PROMOTED), "fora das opções: a fonte é o papel atual em admin_users");
+  const page = await load({ periodo: "mes", mes: "2025-06" });
+  assert.deepEqual(page.rows.find((r) => r.sessionId === session)?.instructors.map((i) => i.displayName), ["Instrutora Promovida Fictícia"], "o vínculo continua visível");
+  // O id na URL é descartado (não está nas opções), mas a RPC ainda filtraria pelo vínculo.
+  const direct = await fetchSessionHistoryPage(rpc, ADMIN, { filters: { scope: "ENDED", month: "2025-06", instructorId: PROMOTED }, limit: 25, offset: 0 });
+  assert.deepEqual(direct.rows.map((r) => r.sessionId), [session]);
+});
+
 test("só leitura: lista e opções rodam em transação somente leitura, sem escrita, trava ou expiração", async () => {
   const session = await fx.makeSession(experienceId, { price: fx.uniquePrice() });
   const pre = await call(`public.create_pre_reservation($1::uuid, 'Pre Ficticia', '11122233344', '+5561988887777', 'pre@teste.local', 1, null, gen_random_uuid())`, [session]);
@@ -630,6 +647,22 @@ test("exclusão no banco: turma com histórico é recusada e o painel explica; s
   const deleted = await admin.client.rpc("admin_delete_session", { p_actor_id: ADMIN, p_session_id: plain });
   assert.equal(deleted.error, null);
   assert.equal((await rows(`select 1 from public.sessions where id = $1::uuid`, [plain])).length, 0, "sem histórico continua sendo apagada");
+
+  // Turma encerrada com histórico: a saída sugerida (editar e mudar o status) funciona, pelo mesmo caminho do painel.
+  const endedWithHistory = await sessionAt("2025-05-02T13:00:00Z");
+  await setInstructors(endedWithHistory.session, 0, [{ userId: INSTRUCTOR }]);
+  const refused = await admin.client.rpc("admin_delete_session", { p_actor_id: ADMIN, p_session_id: endedWithHistory.session });
+  assert.equal(adminMutationError(new Error(refused.error?.message)).status, 409);
+  const current = await one(`select experience_id, starts_at, duration_minutes, price_cents, capacity from public.sessions where id = $1::uuid`, [endedWithHistory.session]);
+  for (const status of ["CANCELLED", "CLOSED"]) {
+    const updated = await admin.client.rpc("admin_update_session", {
+      p_actor_id: ADMIN, p_session_id: endedWithHistory.session, p_experience_id: current.experience_id, p_starts_at: current.starts_at,
+      p_duration_minutes: current.duration_minutes, p_price_cents: current.price_cents, p_capacity: current.capacity, p_status: status, p_internal_notes: null,
+    });
+    assert.equal(updated.error, null, `turma encerrada pode virar ${status}`);
+    assert.equal((await one(`select status::text as s from public.sessions where id = $1::uuid`, [endedWithHistory.session])).s, status);
+  }
+  assert.equal((await rows(`select 1 from public.session_instructors where session_id = $1::uuid and removed_at is null`, [endedWithHistory.session])).length, 1, "vínculo intacto");
 
   const booked = await fx.makeSession(experienceId, { price: fx.uniquePrice() });
   await fx.reserve(booked, 1);
@@ -711,6 +744,8 @@ test("rota: exige sessão de ADMIN/OPERATOR antes da flag; flag desligada respon
   assert.ok(auth > 0 && flag > auth, "requireAdmin, depois a flag");
   assert.ok(page.indexOf("await searchParams") > flag, "nada é lido antes das portas");
   assert.match(page, /const actorId = context\.profile\.userId;/, "ator vem da sessão do servidor");
+  assert.match(page, /export const dynamic = "force-dynamic";/, "sem cache compartilhado");
+  assert.match(source("app/admin/layout.tsx"), /export const dynamic = "force-dynamic";/);
   assert.doesNotMatch(page, /params\.(ator|actor|userId)|p_actor_id/, "nunca da URL");
   // requireAdmin manda instrutor para a área dele e quem não tem acesso ativo para o login.
   const authSource = source("lib/admin/auth.ts");

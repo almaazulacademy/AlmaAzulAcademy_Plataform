@@ -32,10 +32,13 @@ import { getSupabaseAdminClient } from "@/lib/supabase/server";
 
 export const metadata = { title: "Histórico de Experiências" };
 
+// Dados administrativos por requisição: nada desta página vai para cache compartilhado.
+export const dynamic = "force-dynamic";
+
 type SearchParams = Record<string, string | string[] | undefined>;
 
 const TITLE = "Histórico de Experiências";
-const DESCRIPTION = "Turmas que já aconteceram, com situação, instrutores e presença. Os indicadores valem para todo o recorte filtrado, não só para a página.";
+const DESCRIPTION = "Consulte o histórico das turmas, acompanhe a presença dos participantes e os instrutores responsáveis. Os indicadores consideram todo o recorte filtrado, não apenas a página.";
 
 const NOTICES: Record<HistoryFilterNotice, string> = {
   INVALID_PERIOD: "O período pedido não é válido; mostramos os últimos 30 dias.",

@@ -34,7 +34,7 @@ export function adminMutationError(error: unknown) {
   if (isSessionHistoryDeleteRestriction(message)) {
     return {
       status: 409,
-      message: "Esta turma tem registros no Histórico de Experiências (instrutores, situação ou fotografia de validação) e não pode ser excluída. Para tirá-la da agenda, edite a turma e mude o status para Fechada ou Cancelada — o histórico é preservado.",
+      message: "Esta turma tem registros no Histórico de Experiências (instrutores, situação ou fotografia de validação) e não pode ser excluída. Em vez de excluir, edite a turma e mude o status para Fechada ou Cancelada — o histórico é preservado.",
     };
   }
   if (message.includes("CAPACITY_BELOW_OCCUPANCY")) {

@@ -342,9 +342,12 @@ foreign key constraint "…" on table "<tabela>"` (código 23001; o formato 2350
 sem "RESTRICT setting of", também é aceito) apenas quando `<tabela>` é `session_instructors`,
 `session_operational_records` ou `session_operational_snapshots`, e responde
 409 com "Esta turma tem registros no Histórico de Experiências (instrutores,
-situação ou fotografia de validação) e não pode ser excluída. Para tirá-la da
-agenda, edite a turma e mude o status para Fechada ou Cancelada — o histórico é
-preservado." Qualquer outra violação de FK continua no erro genérico de antes; a
+situação ou fotografia de validação) e não pode ser excluída. Em vez de
+excluir, edite a turma e mude o status para Fechada ou Cancelada — o histórico
+é preservado." Vale também para turma encerrada: em `/admin/sessoes`, período
+"Passadas", a turma tem "Editar", e `admin_update_session` não exige data
+futura (testado). O painel mostra a mensagem do 409 no próprio diálogo de
+exclusão (`role="alert"`). Qualquer outra violação de FK continua no erro genérico de antes; a
 exclusão de turma sem histórico e o arquivamento de turma com reservas não
 mudam. A FK e `admin_delete_session` ficam como estão.
 
@@ -533,8 +536,17 @@ aparecem marcados "(desativado)"). Consequências:
 - quem foi vinculado e depois virou OPERATOR some da lista de opções (o vínculo
   continua aparecendo nas linhas).
 
-Uma RPC de leitura "instrutores com vínculo" para ADMIN e OPERATOR resolveria os
-três pontos, mas é migration e precisa de autorização à parte.
+Confirmado em teste: um INSTRUCTOR com vínculo que depois vira OPERATOR some das
+opções do filtro (e o id dele na URL é descartado com aviso), mas continua
+aparecendo nas linhas das turmas em que está vinculado; a RPC filtraria
+corretamente pelo vínculo, porque não olha o papel atual.
+
+**Proposta futura (não implementada, exige migration):** uma RPC de leitura
+`admin_session_history_instructor_options(actor)` para ADMIN e OPERATOR que
+devolva as pessoas com qualquer vínculo (ativo ou removido) — id, nome,
+`is_active` e papel atual — e, opcionalmente, um filtro `instructorScope`
+(`ACTIVE` | `ANY`) em `admin_session_history_list` para incluir vínculos
+removidos. Resolve os três pontos sem expor `session_instructors`.
 
 ### Filtros (na URL)
 
@@ -562,17 +574,23 @@ Todos vêm dos KPIs do banco sobre o **recorte filtrado inteiro**, não da pági
 
 | Indicador | Cálculo |
 | --- | --- |
-| Encerradas | realizadas + não realizadas + aguardando validação (com e sem presença) |
+| Encerradas | realizadas + não realizadas + aguardando validação (com presença registrada e sem presença positiva registrada) |
 | Aguardando validação | `ENDED_WITH_PRESENCE` + `ENDED_PENDING` (mostradas separadas) |
 | Canceladas, em andamento, agendadas | contagem por situação (as duas últimas só com escopo "todas") |
 | Sem instrutor | turmas do recorte sem vínculo ativo |
 | Confirmados / presentes / ausências / sem informação | pessoas, somadas do recorte |
 | **Ocupação** | confirmados ÷ capacidade somada de **todas** as turmas do recorte (inclusive canceladas) — calculada pelo banco; "—" quando a capacidade somada é zero |
 | **Comparecimento** | presentes ÷ (presentes + ausências registradas). "Sem informação" fica fora do denominador; "—" quando ninguém tem presença registrada |
-| **Presença conhecida** | (presentes + ausências) ÷ confirmados; "—" sem confirmados |
+| **Cobertura do check-in** | (presentes + ausências) ÷ confirmados: quanto dos confirmados tem check-in registrado; "—" sem confirmados |
 
 Nenhum percentual aparece como 0% por falta de base: sem denominador, aparece
 "—" com a explicação. "Sem informação de presença" nunca é somado a ausências.
+
+**Evolução prevista (não implementada):** a ocupação atual usa a capacidade de
+todas as turmas do recorte, inclusive canceladas e não realizadas. Um indicador
+futuro pode medir a ocupação **só das experiências realizadas** (confirmados ÷
+capacidade das turmas `HELD`); exige um KPI novo na RPC (migration), por isso
+fica para uma fase própria.
 
 ### Linhas
 
@@ -586,7 +604,10 @@ validação" quando `dataChangedSinceValidation`. Ordem do banco:
 ### Desempenho
 
 Uma chamada de RPC por página (lista + KPIs juntos), mais três leituras pequenas
-de opções em paralelo; nenhuma consulta por linha. Paginação no banco
+de opções em paralelo — todas só leitura: `listAdminBases` é um `select` em
+`bases`; `listAdminExperiences` chama `admin_list_experiences` (`stable`) e lê
+`experiences` e `bases`; as opções de instrutor são um `select` em
+`admin_users`. Nenhuma consulta por linha. Paginação no banco
 (`limit`/`offset`). Sem cache compartilhado (`force-dynamic`). Nenhum índice
 novo. Medição com volume sintético em `tests/session-history-admin.test.ts`.
 

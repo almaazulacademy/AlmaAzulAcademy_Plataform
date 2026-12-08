@@ -8,7 +8,7 @@
  * Toda conta continua no banco (`admin_session_history_list`, F1): situação de
  * cada turma, contagens ao vivo e os KPIs do recorte inteiro. Aqui só se lê o
  * que ele devolveu, se valida o formato e se combinam os totais que ele já
- * calculou (por exemplo, "sem validação" = com presença + sem presença).
+ * calculou (por exemplo, "sem validação" = com presença registrada + sem presença positiva registrada).
  */
 
 import { SESSION_TIME_ZONE } from "../sessions/date-time.ts";
@@ -588,7 +588,7 @@ export type HistoryIndicators = {
   ended: number;
   held: number;
   notHeld: number;
-  /** Encerradas sem validação do admin (com e sem presença registrada). */
+  /** Encerradas sem validação do admin (com presença registrada e sem presença positiva registrada). */
   pendingValidation: number;
   pendingWithPresence: number;
   pendingWithoutPresence: number;

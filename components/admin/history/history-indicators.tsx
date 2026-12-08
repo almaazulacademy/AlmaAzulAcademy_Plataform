@@ -45,7 +45,7 @@ export function HistoryIndicators({ indicators, scopeAll }: { indicators: Indica
         <Stat
           label="Aguardando validação"
           value={number(i.pendingValidation)}
-          hint={`${number(i.pendingWithPresence)} com presença registrada · ${number(i.pendingWithoutPresence)} sem presença`}
+          hint={`${number(i.pendingWithPresence)} com presença registrada · ${number(i.pendingWithoutPresence)} sem presença positiva registrada`}
         />
       </Group>
 
@@ -70,7 +70,7 @@ export function HistoryIndicators({ indicators, scopeAll }: { indicators: Indica
           hint={i.attendancePercent === null ? "nenhuma presença registrada no recorte" : `presentes ÷ ${number(i.knownPresence)} pessoas com presença registrada`}
         />
         <Stat
-          label="Presença conhecida"
+          label="Cobertura do check-in"
           value={formatHistoryPercent(i.presenceCoveragePercent)}
           hint={i.presenceCoveragePercent === null ? "sem confirmados no recorte" : "dos confirmados, quantos têm check-in registrado"}
         />
