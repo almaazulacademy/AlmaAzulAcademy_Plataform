@@ -67,9 +67,28 @@ function causeOf(error: { code?: string }) {
   return typeof error.code === "string" && /^[A-Z0-9]{1,12}$/.test(error.code) ? `DATABASE_${error.code}` : "DATABASE_ERROR";
 }
 
-/** Retry-After válido (1 s a 15 min), ou null. */
+/**
+ * Folga aceita acima da janela no `retryAfterSeconds` do banco: 1 segundo.
+ *
+ * `coupon_attempt_take` calcula a espera com o início da própria transação
+ * (`now()`), mas o início da janela pode ter sido gravado por uma transação
+ * concorrente da mesma origem que começou depois e chegou antes à linha do
+ * balde. A conta dá 900 s mais a diferença entre os dois inícios, arredondada
+ * para cima: 901 enquanto a diferença for de até 1 s — o caso comprovado (30
+ * pedidos simultâneos). 902 ou mais exigiria um pedido parado mais de 1 s antes
+ * de chegar ao balde; continua inválido e cai na falha segura (503).
+ */
+export const RETRY_AFTER_TOLERANCE_SECONDS = 1;
+
+/**
+ * Retry-After válido em segundos, ou null (resposta malformada → 503).
+ * Inteiro de 1 até a janela (900); 901, pela corrida acima, vale como 900.
+ * Zero, negativo, fração, NaN, Infinity, outro tipo ou mais de 901: null.
+ */
 export function retryAfterFrom(value: unknown): number | null {
-  return typeof value === "number" && Number.isInteger(value) && value >= 1 && value <= COUPON_RATE_LIMIT.windowMinutes * 60 ? value : null;
+  const window = COUPON_RATE_LIMIT.windowMinutes * 60;
+  if (typeof value !== "number" || !Number.isInteger(value) || value < 1 || value > window + RETRY_AFTER_TOLERANCE_SECONDS) return null;
+  return Math.min(value, window);
 }
 
 /** Antes de um checkout novo com cupom: conta e reserva uma recusa presumida. */

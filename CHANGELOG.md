@@ -1,5 +1,10 @@
 # Changelog
 
+## Cupons — `Retry-After` de pedidos simultâneos (sem migration)
+
+- Pedidos simultâneos da mesma origem podiam receber **503 em vez de 429** quando o limite era atingido: o banco devolvia `retryAfterSeconds` 901 (janela aberta por uma transação concorrente que começou depois) e a aplicação aceitava só até 900. Agora 901 vira 900 e a resposta é 429 com `Retry-After: 900`; zero, negativos, frações, NaN, Infinity, outros tipos e 902 ou mais continuam caindo na falha segura (503).
+- Nada muda no banco, nas RPCs, nos limites (60 pedidos, 10 recusas, 15 minutos), no HMAC ou na identificação da origem. Encontrado na validação do PR #92 (falha intermitente do teste de 30 prévias simultâneas). Detalhes em [docs/discount-coupons.md](docs/discount-coupons.md#limite-de-tentativas-de-cupom).
+
 ## Cupons — limite de tentativas
 
 - **Migration `202612100001` (aplicada em produção em 07/12/2026, 19:16 BRT; postcheck OK):** a prévia do cupom e o checkout com cupom passam a ter um limite por origem (IP gravado pela Vercel, IPv6 por /64, guardado só como HMAC): 10 códigos recusados ou 60 pedidos a cada 15 minutos. Acima disso, 429 com `Retry-After` e "Muitas tentativas de cupom. Aguarde alguns minutos ou continue sua reserva sem desconto."
