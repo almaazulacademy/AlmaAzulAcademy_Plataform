@@ -320,14 +320,55 @@ Testado em Postgres real com os fluxos reais (`confirm_reservation_payment`,
   migration (definição, `security definer`, configuração e permissões —
   testado).
 
-## Efeito colateral conhecido
+## Limitação conhecida — requisito obrigatório da F2
 
 `sessions` passa a ser referenciada com `ON DELETE RESTRICT`. Apagar pelo painel
 (`admin_delete_session`) uma turma sem reservas **mas com histórico** (vínculo de
 instrutor, observação ou situação) falha com erro de FK e nada é apagado. Turmas
 sem histórico continuam sendo apagadas. É coerente com D8 (preservar
-histórico), mas o painel hoje mostra um erro genérico nesse caso; tratar a
-mensagem fica para a F2 (sem mudar a função existente na F1).
+histórico), e a F1 não altera a função existente.
+
+**Requisito obrigatório da F2:** antes de publicar qualquer tela do histórico, o
+painel precisa tratar esse caso — reconhecer a recusa e explicar ao admin que a
+turma tem histórico e por isso não pode ser apagada (sugerindo fechar ou
+cancelar a turma), em vez de mostrar um erro genérico. Sem apagar histórico e
+sem mudar o `RESTRICT`.
+
+## Evidências da F1 (CI)
+
+Run [48109593326](https://github.com/almaazulacademy/AlmaAzulAcademy_Plataform/actions/runs/48109593326),
+commit `38c0737`, PostgreSQL 17 real (`postgres:17` do CI, `TEST_DATABASE_URL`):
+
+- `tests/session-history-concurrency.test.ts`: 22 de 22 aprovados, nenhum
+  ignorado — inclusive a prévia durante escrita aberta (a falha anterior), a
+  ordem das travas, estorno + troca de turma + check-in reais, os quatro
+  cenários de pagamento e as medições com 100 turmas. Nenhum deadlock;
+  fotografias com totais = itens em todos os cenários.
+- `tests/session-history.test.ts` (PGlite): 40 de 40, inclusive o contrato das
+  RPCs de pagamento, reserva e check-in idêntico antes e depois da migration.
+- `tests/session-history-scripts.test.ts` (PGlite): 5 de 5 (preflight, postcheck,
+  rollback que recusa com dados).
+- Lote × pagamentos (5 rodadas): 2 lotes aplicados, 3 recusados inteiros por
+  prévia vencida; nenhum pagamento recusado ou duplicado.
+
+Medições (uma execução; variam com a máquina):
+
+| Medição | Tempo |
+| --- | --- |
+| Lote de 100 turmas (instrutores) | 172 ms |
+| Reserva + pagamento, máximo sem lote / durante o lote | 10 ms / 163 ms |
+| Prévia de situação de 100 turmas | 47 ms |
+| Confirmação de 100 situações sem concorrência | 204 ms |
+| Confirmação com check-ins simultâneos | 52 ms (recusada: prévia vencida) |
+| Check-in em turma do lote / em outra turma, máximo | 48 ms / 3 ms |
+
+A única falha desse run foi em `tests/coupon-rate-limit-concurrency.test.ts`,
+sem relação com o histórico (a migration não toca objeto de cupom): defeito
+intermitente preexistente no limite de tentativas — `coupon_attempt_take` pode
+devolver `retryAfterSeconds` 901 quando a janela foi aberta por uma transação
+concorrente que começou depois, e a aplicação, que aceita no máximo 900,
+responde 503 em vez de 429. Reproduzido igual na `main`; correção à parte,
+aguardando autorização.
 
 ## Dados pessoais
 
