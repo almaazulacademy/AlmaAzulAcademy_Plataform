@@ -1,0 +1,179 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { ChevronLeft, ChevronRight, Info } from "lucide-react";
+
+import { HistoryFilters } from "@/components/admin/history/history-filters";
+import { HistoryIndicators } from "@/components/admin/history/history-indicators";
+import { HistoryList } from "@/components/admin/history/history-list";
+import { AdminPageHeader } from "@/components/admin/page-header";
+import { AdminEmptyState, AdminErrorState } from "@/components/admin/states";
+import { buttonVariants } from "@/components/ui/button";
+import { requireAdmin } from "@/lib/admin/auth";
+import { listAdminBases, listAdminExperiences } from "@/lib/admin/data";
+import {
+  SESSION_HISTORY_PATH,
+  historyCurrentMonth,
+  historyHasFilters,
+  historyHref,
+  historyIndicators,
+  historyLoadError,
+  historyOffset,
+  historyPageCount,
+  historyPeriodLabel,
+  historyRpcFilters,
+  isSessionHistoryAdminEnabled,
+  parseHistoryFilters,
+  type HistoryFilterNotice,
+  type HistoryInstructorOption,
+} from "@/lib/admin/session-history";
+import { fetchHistoryInstructorOptions, fetchSessionHistoryPage, type AdminUsersReader, type HistoryRpc } from "@/lib/admin/session-history-data";
+import type { AdminBase, AdminExperience } from "@/lib/admin/types";
+import { getSupabaseAdminClient } from "@/lib/supabase/server";
+
+export const metadata = { title: "Histórico de Experiências" };
+
+type SearchParams = Record<string, string | string[] | undefined>;
+
+const TITLE = "Histórico de Experiências";
+const DESCRIPTION = "Turmas que já aconteceram, com situação, instrutores e presença. Os indicadores valem para todo o recorte filtrado, não só para a página.";
+
+const NOTICES: Record<HistoryFilterNotice, string> = {
+  INVALID_PERIOD: "O período pedido não é válido; mostramos os últimos 30 dias.",
+  INVALID_OPTION: "Algum filtro do endereço não existe mais e foi ignorado.",
+  PAGE_LIMIT: "Essa página está além do limite de consulta; mostramos a última página permitida.",
+};
+
+function Notices({ notices }: { notices: HistoryFilterNotice[] }) {
+  if (notices.length === 0) return null;
+  return (
+    <div className="mt-6 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="status">
+      <div className="flex items-start gap-2">
+        <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
+        <ul className="space-y-1">{notices.map((notice) => <li key={notice}>{NOTICES[notice]}</li>)}</ul>
+      </div>
+    </div>
+  );
+}
+
+/**
+ * Histórico de Experiências (F2): listagem, filtros e indicadores, só leitura.
+ *
+ * Ordem das portas: sessão de ADMIN/OPERATOR ativa (`requireAdmin`; instrutor
+ * vai para a área dele, sem login vai para /login), depois a flag — desligada,
+ * a rota não existe, nem para quem digita o endereço. A RPC confere o ator de
+ * novo no banco. O ator é sempre o da sessão do servidor.
+ */
+export default async function AdminHistoryPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+  const context = await requireAdmin();
+  if (!isSessionHistoryAdminEnabled()) notFound();
+  const params = await searchParams;
+  const actorId = context.profile.userId;
+  const now = new Date();
+
+  let bases: AdminBase[];
+  let experiences: AdminExperience[];
+  let instructors: HistoryInstructorOption[] | null;
+  const client = getSupabaseAdminClient();
+  try {
+    if (!client) throw new Error("Supabase não configurado.");
+    [{ bases }, experiences, instructors] = await Promise.all([
+      listAdminBases(),
+      listAdminExperiences(actorId),
+      // O filtro de instrutor é opcional: se a lista falhar, a página segue sem ele.
+      fetchHistoryInstructorOptions(client as unknown as AdminUsersReader).catch(() => null),
+    ]);
+  } catch {
+    return (
+      <div>
+        <AdminPageHeader eyebrow="Operação" title={TITLE} description={DESCRIPTION} />
+        <div className="mt-8"><AdminErrorState title="Não foi possível carregar os filtros do histórico." description="Tente novamente em instantes. Se continuar, confira a configuração do Supabase." /></div>
+      </div>
+    );
+  }
+
+  const { filters, notices } = parseHistoryFilters(params, {
+    bases,
+    experienceIds: experiences.map((experience) => experience.id),
+    instructorIds: instructors ? instructors.map((person) => person.userId) : null,
+  });
+  const baseId = bases.find((base) => base.slug === filters.base)?.id ?? null;
+  const hasFilters = historyHasFilters(filters);
+  const filterForm = <HistoryFilters filters={filters} bases={bases} experiences={experiences} instructors={instructors} currentMonth={historyCurrentMonth(now)} />;
+
+  // Adaptador estreito: a página só chama a RPC de leitura do histórico.
+  const rpc: HistoryRpc = (name, args) => (client.rpc as unknown as HistoryRpc)(name, args);
+  let page;
+  try {
+    page = await fetchSessionHistoryPage(rpc, actorId, {
+      filters: historyRpcFilters(filters, baseId, now),
+      limit: filters.pageSize,
+      offset: historyOffset(filters),
+    });
+  } catch (error) {
+    const message = historyLoadError(error);
+    return (
+      <div>
+        <AdminPageHeader eyebrow="Operação" title={TITLE} description={DESCRIPTION} />
+        {filterForm}
+        <Notices notices={notices} />
+        <div className="mt-6"><AdminErrorState title={message.title} description={message.description} /></div>
+      </div>
+    );
+  }
+
+  const pages = historyPageCount(page.total, filters.pageSize);
+  const first = page.total === 0 ? 0 : page.offset + 1;
+  const last = page.offset + page.rows.length;
+  const scopeLabel = filters.scope === "ALL" ? "todas as turmas" : "turmas encerradas";
+  const beyondLast = page.total > 0 && page.rows.length === 0;
+
+  return (
+    <div>
+      <AdminPageHeader eyebrow="Operação" title={TITLE} description={DESCRIPTION} />
+      {filterForm}
+      <Notices notices={notices} />
+
+      <p className="mt-6 text-sm text-ink/55" aria-live="polite">
+        {page.total === 0
+          ? `Nenhuma turma em ${historyPeriodLabel(filters, now)} (${scopeLabel}).`
+          : `${page.total.toLocaleString("pt-BR")} ${page.total === 1 ? "turma" : "turmas"} em ${historyPeriodLabel(filters, now)} (${scopeLabel})${page.rows.length ? ` · mostrando ${first}–${last}` : ""}`}
+      </p>
+
+      {page.total > 0 ? <HistoryIndicators indicators={historyIndicators(page.kpis)} scopeAll={filters.scope === "ALL"} /> : null}
+
+      <div className="mt-6">
+        {page.total === 0 ? (
+          <AdminEmptyState
+            title={hasFilters ? "Nenhuma turma com estes filtros" : "Nenhuma turma encerrada nos últimos 30 dias"}
+            description={hasFilters
+              ? "Ajuste ou limpe os filtros. Para ver tudo, escolha \"Todo o histórico\" no período."
+              : "Escolha \"Todo o histórico\" no período para ver turmas mais antigas."}
+            action={hasFilters
+              ? <Link href={SESSION_HISTORY_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}>Limpar filtros</Link>
+              : <Link href={historyHref(filters, { period: "ALL" })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ver todo o histórico</Link>}
+          />
+        ) : beyondLast ? (
+          <AdminEmptyState
+            title="Esta página não tem turmas"
+            description="O recorte tem menos páginas do que o endereço pediu."
+            action={<Link href={historyHref(filters, { page: 1 })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ir para a primeira página</Link>}
+          />
+        ) : (
+          <HistoryList rows={page.rows} />
+        )}
+      </div>
+
+      {pages > 1 ? (
+        <nav className="mt-6 flex items-center justify-between gap-3" aria-label="Paginação do histórico">
+          {filters.page > 1
+            ? <Link href={historyHref(filters, { page: Math.min(filters.page - 1, pages) })} className={buttonVariants({ variant: "outline", size: "sm" })} rel="prev"><ChevronLeft className="size-4" aria-hidden /> Anterior</Link>
+            : <span />}
+          <p className="text-sm text-ink/50">Página {Math.min(filters.page, pages).toLocaleString("pt-BR")} de {pages.toLocaleString("pt-BR")} · {filters.pageSize} por página</p>
+          {filters.page < pages && last < page.total
+            ? <Link href={historyHref(filters, { page: filters.page + 1 })} className={buttonVariants({ variant: "outline", size: "sm" })} rel="next">Próxima <ChevronRight className="size-4" aria-hidden /></Link>
+            : <span />}
+        </nav>
+      ) : null}
+    </div>
+  );
+}

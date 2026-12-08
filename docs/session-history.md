@@ -1,8 +1,10 @@
-# Histórico de Experiências — fundação de banco (F1)
+# Histórico de Experiências — fundação de banco (F1) e painel (F2)
 
-Estado: **migration escrita e testada, não aplicada em produção.** Nenhuma tela,
-rota ou automação usa estas funções ainda. A F2 (listagem em `/admin/historico`)
-depende de autorização própria.
+Estado: **F1 aplicada em produção em 08/12/2026** (ver
+[Implantação da F1](#implantação-da-f1-08122026)). **F2** (listagem em
+`/admin/historico`) escrita, atrás de `SESSION_HISTORY_ADMIN_ENABLED`
+**desligada** — ver [Painel (F2)](#painel-f2). Nenhuma escrita de histórico é
+feita por tela, rota ou automação.
 
 Migration: `supabase/migrations/202612110001_session_history_foundation.sql`.
 
@@ -334,6 +336,18 @@ turma tem histórico e por isso não pode ser apagada (sugerindo fechar ou
 cancelar a turma), em vez de mostrar um erro genérico. Sem apagar histórico e
 sem mudar o `RESTRICT`.
 
+**Atendido na F2, sem migration:** `adminMutationError` reconhece a mensagem do
+Postgres `update or delete on table "sessions" violates RESTRICT setting of
+foreign key constraint "…" on table "<tabela>"` (código 23001; o formato 23503,
+sem "RESTRICT setting of", também é aceito) apenas quando `<tabela>` é `session_instructors`,
+`session_operational_records` ou `session_operational_snapshots`, e responde
+409 com "Esta turma tem registros no Histórico de Experiências (instrutores,
+situação ou fotografia de validação) e não pode ser excluída. Para tirá-la da
+agenda, edite a turma e mude o status para Fechada ou Cancelada — o histórico é
+preservado." Qualquer outra violação de FK continua no erro genérico de antes; a
+exclusão de turma sem histórico e o arquivamento de turma com reservas não
+mudam. A FK e `admin_delete_session` ficam como estão.
+
 ## Evidências da F1 (CI)
 
 Run [48109593326](https://github.com/almaazulacademy/AlmaAzulAcademy_Plataform/actions/runs/48109593326),
@@ -447,6 +461,135 @@ branch foi atualizada com a `main` depois disso.
 Sem tela publicada, aplicar a migration não muda nada para clientes, instrutores
 ou admins.
 
+## Implantação da F1 (08/12/2026)
+
+| Item | Registro |
+| --- | --- |
+| Projeto | `obnfszwagiknpjbeccjo` (Production) |
+| Migration | `202612110001_session_history_foundation.sql`, SHA-256 `af06b95a7a6499ed8994b0cd87255f4179c0af4ae2ccfc8d5f7d31bb5c0b5b49` (arquivo fixado no commit `a57808d`) |
+| Aplicação | SQL Editor, transação única, `lock_timeout` 5 s, `statement_timeout` 120 s; commit às 16:22:21 BRT (19:22:21 UTC) |
+| Preflight imediatamente anterior | 0 falha, 0 atenção; linha de base idêntica à registrada às 15:45 |
+| Postcheck | 16/16 OK (às 16:22 e de novo às 16:27): 32/32 funções iguais ao repositório, 8 RPCs só `service_role`, 24 internas sem acesso, 13 gatilhos, 12 FK `RESTRICT`, RLS 4/4 sem policy, tabelas vazias, objetos existentes iguais à linha de base |
+| Merge | PR #92 por squash às 16:24 BRT = `62ea029` (migration com o mesmo SHA-256 na `main`) |
+| CI da `main` | run 48141616606: 1813/1813, 0 falha, 0 pulado; 22/22 de concorrência em PostgreSQL 17.12 |
+| Deploy | Production `8388948295` (success) |
+| Flags | nenhuma alterada |
+| `supabase_migrations.schema_migrations` | não tocada (o repositório não registra migrations lá; aplicação manual, como as anteriores) |
+
+### Recomendação de infraestrutura — backup
+
+O projeto está no plano Free do Supabase: **sem backup agendado e sem PITR**. O
+rollback lógico da F1 só funciona com as tabelas vazias. Antes da F3 (primeira
+fase que grava vínculos, situação e fotografias), definir uma estratégia de
+backup — plano com backup diário/PITR ou um backup lógico periódico
+(`pg_dump`) guardado fora do Supabase. Nada foi alterado no plano.
+
+### Observação independente — redirecionamento de domínio
+
+Durante a conferência pós-implantação, um link de turma em
+`https://www.almaazulacademy.com.br/reservar/…` redirecionou para o domínio sem
+`www` (`almaazulacademy.com.br`), que o navegador do app não abriu. Não tem
+relação com o histórico; não foi investigado nem alterado. Vale conferir a
+configuração de domínios da Vercel em uma tarefa separada.
+
+## Painel (F2)
+
+Rota `/admin/historico`, item "Histórico de Experiências" em **Operação**, logo
+depois de Lista de Presença. Só leitura: nenhum botão de edição, nenhum link para
+página que ainda não existe, nenhum nome ou telefone de cliente.
+
+### Portas de acesso
+
+1. `requireAdmin()` no servidor: ADMIN e OPERATOR ativos entram; INSTRUCTOR vai
+   para `/instrutor?acesso=negado`; sem login ou com conta desativada vai para
+   `/login` (a leitura de `admin_users` exige `is_active`).
+2. `SESSION_HISTORY_ADMIN_ENABLED` (padrão desligada): desligada, o item some do
+   menu **e** a página responde 404 — também para quem digita o endereço.
+3. A RPC confere o ator de novo no banco (`ADMIN_FORBIDDEN`). O ator é sempre o
+   `userId` da sessão do servidor; nada vindo do navegador vira identidade.
+
+### Fonte dos dados
+
+- Lista e indicadores: só `admin_session_history_list` (`stable`, sem trava, sem
+  `expire_pre_reservations`), em `lib/admin/session-history-data.ts`. As quatro
+  tabelas nunca são lidas direto. A resposta é validada campo a campo
+  (`parseHistoryPage`): só os campos conhecidos passam, e as invariantes do
+  contrato (confirmados = presentes + ausências + sem informação, soma das
+  situações = total, `limit`/`offset` iguais aos pedidos) são conferidas; fora do
+  contrato a página mostra erro em vez de números incompletos.
+- Bases e experiências: `listAdminBases` e `listAdminExperiences` (as mesmas do
+  resto do painel; ambas só leitura).
+- Filtro de instrutor: `admin_users` lida no servidor, só `user_id`,
+  `display_name`, `role` e `is_active` (nunca e-mail).
+
+**Limitação do filtro de instrutor.** A RPC de elegíveis da F1 é só do ADMIN, e
+o OPERATOR também filtra, então ela não é usada aqui. A lista vem de
+`admin_users` (ADMIN e INSTRUCTOR, ativos **e** desativados — desativados
+aparecem marcados "(desativado)"). Consequências:
+
+- aparecem também pessoas sem nenhum vínculo (o filtro devolve vazio);
+- o filtro da RPC (`instructorId`) considera só vínculos **ativos** — vínculo
+  removido não entra;
+- quem foi vinculado e depois virou OPERATOR some da lista de opções (o vínculo
+  continua aparecendo nas linhas).
+
+Uma RPC de leitura "instrutores com vínculo" para ADMIN e OPERATOR resolveria os
+três pontos, mas é migration e precisa de autorização à parte.
+
+### Filtros (na URL)
+
+| Parâmetro | Valores | Padrão |
+| --- | --- | --- |
+| `periodo` | `30dias`, `mes` (+ `mes=AAAA-MM`), `personalizado` (+ `de`/`ate`, `AAAA-MM-DD`), `tudo` | `30dias` = hoje e os 29 dias anteriores, pelo dia de Brasília |
+| `escopo` | `encerradas`, `todas` | `encerradas` |
+| `base` | slug da base | todas |
+| `experiencia`, `instrutor` | uuid | todos |
+| `situacao` | `realizada`, `nao-realizada`, `com-presenca`, `aguardando`, `cancelada`, `em-andamento`, `agendada` | todas |
+| `sem-instrutor` | `1` | — |
+| `por-pagina` | 25, 50, 100 | 25 |
+| `pagina` | ≥ 1 (até `offset` 100000) | 1 |
+
+Só ids e códigos — nenhum dado pessoal. Tudo é validado no servidor: valor que
+não existe nas opções carregadas é descartado com aviso; período inválido volta
+aos últimos 30 dias com aviso; página além do limite vai para a última
+permitida. Aplicar filtros volta à página 1; "Limpar filtros" volta ao padrão;
+voltar/avançar/atualizar preservam tudo (formulário GET). "Todo o histórico"
+alcança agosto de 2026 e qualquer turma antiga.
+
+### Indicadores e denominadores
+
+Todos vêm dos KPIs do banco sobre o **recorte filtrado inteiro**, não da página.
+
+| Indicador | Cálculo |
+| --- | --- |
+| Encerradas | realizadas + não realizadas + aguardando validação (com e sem presença) |
+| Aguardando validação | `ENDED_WITH_PRESENCE` + `ENDED_PENDING` (mostradas separadas) |
+| Canceladas, em andamento, agendadas | contagem por situação (as duas últimas só com escopo "todas") |
+| Sem instrutor | turmas do recorte sem vínculo ativo |
+| Confirmados / presentes / ausências / sem informação | pessoas, somadas do recorte |
+| **Ocupação** | confirmados ÷ capacidade somada de **todas** as turmas do recorte (inclusive canceladas) — calculada pelo banco; "—" quando a capacidade somada é zero |
+| **Comparecimento** | presentes ÷ (presentes + ausências registradas). "Sem informação" fica fora do denominador; "—" quando ninguém tem presença registrada |
+| **Presença conhecida** | (presentes + ausências) ÷ confirmados; "—" sem confirmados |
+
+Nenhum percentual aparece como 0% por falta de base: sem denominador, aparece
+"—" com a explicação. "Sem informação de presença" nunca é somado a ausências.
+
+### Linhas
+
+Data e horário (Brasília), experiência e base (nomes do banco), duração,
+vagas, confirmados, presentes, ausências, sem informação, reservas, situação
+(rótulo próprio para cada um dos 7 valores), motivo de não realização,
+instrutores (papel e "desativado") ou "Sem instrutor", e o aviso "Mudou desde a
+validação" quando `dataChangedSinceValidation`. Ordem do banco:
+`starts_at desc, id desc`.
+
+### Desempenho
+
+Uma chamada de RPC por página (lista + KPIs juntos), mais três leituras pequenas
+de opções em paralelo; nenhuma consulta por linha. Paginação no banco
+(`limit`/`offset`). Sem cache compartilhado (`force-dynamic`). Nenhum índice
+novo. Medição com volume sintético em `tests/session-history-admin.test.ts`.
+
 ## Rollback
 
 `supabase/rollback/202612110001_session_history_foundation.rollback.sql` remove
@@ -477,3 +620,22 @@ gravaram em `admin_audit_log` ficam. Idempotente.
 - `tests/session-history-scripts.test.ts` (PGlite): preflight, postcheck
   (inclusive detectando mudança inesperada) e rollback (recusa com dados,
   volta à linha de base, idempotente).
+- `tests/session-history-admin.test.ts` (F2; regras puras, PGlite e código):
+  flag ligada/desligada, filtros da URL (padrão, ida e volta, página 1 ao
+  mudar, inválidos descartados com aviso, limite de página), dias e meses de
+  Brasília perto da meia-noite, só chaves do contrato para a RPC, contrato da
+  resposta (campos desconhecidos e dados de cliente descartados, somas
+  conferidas), indicadores com "—" sem base, mensagens de erro, opções de
+  instrutor com desativados; contra a RPC real: situações, presença parcial,
+  "sem informação" ≠ ausência, divergência da fotografia, KPIs iguais em todas
+  as páginas, filtros, histórico antigo alcançável, agendada/em andamento só
+  com "todas", recorte vazio, papéis (ADMIN e OPERATOR leem; INSTRUCTOR,
+  desconhecido e ADMIN desativado recusados), tudo em transação somente
+  leitura sem escrita, trava ou expiração de pré-reserva; exclusão com
+  histórico (409 explicado), sem histórico (apaga) e com reservas (arquiva);
+  volume de 3.000 turmas; e contratos de código (portas da rota, menu atrás da
+  flag, nenhuma escrita, nenhuma tabela do histórico lida direto, nenhum botão
+  ou link para página inexistente, nenhum dado de cliente).
+- `tests/session-history-admin-volume.test.ts` (Postgres real, obrigatório no
+  CI): 20.000 turmas e 40.000 reservas; tempo da página no início, meio e fim
+  da paginação e com filtros de mês, sem instrutor e por instrutor.

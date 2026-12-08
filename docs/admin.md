@@ -20,6 +20,7 @@ Permitir que a equipe opere experiências, sessões e reservas sem acessar diret
 | `/admin/reservas` | Listar e filtrar reservas |
 | `/admin/reservas/[reservationId]` | Ver dados, pagamento, histórico de turma e ações de uma reserva |
 | `/admin/stand-by` | Reservas pagas aguardando reagendamento: reagendar, desfazer, gerar e revogar link. Só existe com `STANDBY_ADMIN_ENABLED=true` — ver [reservation-standby.md](reservation-standby.md#painel-administrativo) |
+| `/admin/historico` | Histórico de Experiências: turmas passadas com situação, instrutores, presença e indicadores do recorte filtrado. Só leitura (ADMIN e OPERATOR). Só existe com `SESSION_HISTORY_ADMIN_ENABLED=true` — ver [session-history.md](session-history.md#painel-f2) |
 | `/admin/experiencias` | Criar, editar, publicar, arquivar e ordenar experiências |
 | `/admin/configuracoes` | Consultar configurações operacionais sem editar dados sensíveis |
 

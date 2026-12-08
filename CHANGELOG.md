@@ -1,8 +1,14 @@
 # Changelog
 
+## Histórico de Experiências — painel de listagem (F2)
+
+- **Sem migration.** Nova página `/admin/historico` ("Histórico de Experiências", em Operação, depois de Lista de Presença), só leitura, para ADMIN e OPERATOR: filtros na URL (período — últimos 30 dias, mês, personalizado ou todo o histórico —, encerradas/todas, base, experiência, instrutor, situação, sem instrutor), indicadores do recorte inteiro com denominadores explícitos ("—" em vez de 0% sem base), paginação no banco e as 7 situações distintas. Dados só por `admin_session_history_list`; ator sempre da sessão do servidor.
+- Atrás de `SESSION_HISTORY_ADMIN_ENABLED` (desligada por padrão): sem a flag, o menu não mostra o item e a rota responde 404.
+- Excluir uma turma com registros no histórico (FK `RESTRICT` da F1) agora mostra 409 com explicação e a sugestão de fechar ou cancelar a turma, em vez do erro genérico. Outras falhas não mudam.
+
 ## Histórico de Experiências — fundação de banco (F1)
 
-- **Migration `202612110001` (não aplicada em produção; PR draft):** vínculo N:N turma ↔ instrutor com remoção lógica, situação operacional validada pelo admin com fotografia imutável e revisões encadeadas, observações com histórico, e oito RPCs (lista, detalhe, elegíveis, instrutores avulso e em lote, situação avulsa e em lote, observações). Nada é classificado como realizado sozinho; "sem informação de presença" nunca vira ausência; `sessions.status` não muda.
+- **Migration `202612110001` (aplicada em produção em 08/12/2026, 16:22 BRT; postcheck 16/16):** vínculo N:N turma ↔ instrutor com remoção lógica, situação operacional validada pelo admin com fotografia imutável e revisões encadeadas, observações com histórico, e oito RPCs (lista, detalhe, elegíveis, instrutores avulso e em lote, situação avulsa e em lote, observações). Nada é classificado como realizado sozinho; "sem informação de presença" nunca vira ausência; `sessions.status` não muda.
 - Controle otimista por revisão (inclusive ABA), impressão digital dos dados na validação, advisory locks em ordem determinística nos lotes (até 100 turmas, prévia que não escreve, confirmação tudo ou nada).
 - Travas na ordem da plataforma (reserva → turma, `FOR KEY SHARE`) antes de fotografar: uma confirmação de pagamento, estorno, troca de turma ou check-in em andamento faz a validação esperar e recusar a prévia vencida, sem deadlock; o webhook de pagamento nunca espera. Testado em Postgres real com os fluxos reais de pagamento, inclusive com lotes de 100 turmas.
 - Efeito conhecido: apagar pelo painel uma turma sem reservas mas com histórico passa a falhar (FK `RESTRICT`, D8); tratar a mensagem no painel é requisito obrigatório da F2.
