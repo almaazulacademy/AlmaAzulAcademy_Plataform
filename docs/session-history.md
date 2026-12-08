@@ -367,8 +367,9 @@ sem relação com o histórico (a migration não toca objeto de cupom): defeito
 intermitente preexistente no limite de tentativas — `coupon_attempt_take` pode
 devolver `retryAfterSeconds` 901 quando a janela foi aberta por uma transação
 concorrente que começou depois, e a aplicação, que aceita no máximo 900,
-responde 503 em vez de 429. Reproduzido igual na `main`; correção à parte,
-aguardando autorização.
+responde 503 em vez de 429. Reproduzido igual na `main` e corrigido na
+aplicação, sem migration, no PR #93 (mergeado em 08/12/2026, `6da2390`); esta
+branch foi atualizada com a `main` depois disso.
 
 ## Dados pessoais
 
