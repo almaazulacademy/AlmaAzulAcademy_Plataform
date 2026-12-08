@@ -573,7 +573,10 @@ test("preflight, postcheck, migration repetida e rollback: nada existente muda",
 
 test("ordem das migrations: o limite vem depois do A3 e não depende dele", () => {
   const files = readdirSync(new URL("../supabase/migrations/", import.meta.url)).filter((file) => file.endsWith(".sql")).sort();
-  assert.equal(files.at(-1), MIGRATION);
-  assert.equal(files.at(-2), "202612090001_reservation_checkout_expected_total.sql");
+  // Migrations posteriores (ex.: 202612110001, histórico) podem vir depois; o que
+  // importa é o limite vir logo após o A3.
+  const index = files.indexOf(MIGRATION);
+  assert.ok(index > 0);
+  assert.equal(files[index - 1], "202612090001_reservation_checkout_expected_total.sql");
   assert.doesNotMatch(source(`supabase/migrations/${MIGRATION}`).replace(/--[^\n]*/g, ""), /reservation_checkout|begin_reservation/);
 });

@@ -1,5 +1,11 @@
 # Changelog
 
+## Histórico de Experiências — fundação de banco (F1)
+
+- **Migration `202612110001` (não aplicada em produção; PR draft):** vínculo N:N turma ↔ instrutor com remoção lógica, situação operacional validada pelo admin com fotografia imutável e revisões encadeadas, observações com histórico, e oito RPCs (lista, detalhe, elegíveis, instrutores avulso e em lote, situação avulsa e em lote, observações). Nada é classificado como realizado sozinho; "sem informação de presença" nunca vira ausência; `sessions.status` não muda.
+- Controle otimista por revisão (inclusive ABA), impressão digital dos dados na validação, advisory locks em ordem determinística nos lotes (até 100 turmas, prévia que não escreve, confirmação tudo ou nada).
+- Sem tela, rota ou automação. Preflight, postcheck e rollback (que recusa com dados) em [docs/session-history.md](docs/session-history.md).
+
 ## Cupons — limite de tentativas
 
 - **Migration `202612100001` (aplicada em produção em 07/12/2026, 19:16 BRT; postcheck OK):** a prévia do cupom e o checkout com cupom passam a ter um limite por origem (IP gravado pela Vercel, IPv6 por /64, guardado só como HMAC): 10 códigos recusados ou 60 pedidos a cada 15 minutos. Acima disso, 429 com `Retry-After` e "Muitas tentativas de cupom. Aguarde alguns minutos ou continue sua reserva sem desconto."
