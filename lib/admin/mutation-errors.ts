@@ -8,8 +8,35 @@
  * que decide o status e o texto que o operador lê.
  */
 
+/**
+ * As tabelas do Histórico de Experiências que apontam para `sessions` com
+ * `on delete restrict` (migration 202612110001). Excluir uma turma com qualquer
+ * registro nelas é recusado pelo próprio Postgres (23503).
+ */
+const SESSION_HISTORY_TABLES = ["session_instructors", "session_operational_records", "session_operational_snapshots"];
+
+/**
+ * A exclusão bateu numa FK do histórico? Só reconhece a mensagem do Postgres
+ * em que a tabela apagada é `sessions` e a tabela que a referencia é uma das
+ * três do histórico — qualquer outra violação de FK segue o caminho de sempre.
+ *
+ * Com `ON DELETE RESTRICT` o Postgres responde 23001 ("violates RESTRICT
+ * setting of foreign key constraint"); com `NO ACTION`, 23503 ("violates
+ * foreign key constraint"). Os dois formatos são aceitos.
+ */
+export function isSessionHistoryDeleteRestriction(message: string) {
+  const match = /update or delete on table "sessions" violates (?:RESTRICT setting of )?foreign key constraint "[^"]+" on table "([^"]+)"/.exec(message);
+  return Boolean(match && SESSION_HISTORY_TABLES.includes(match[1]));
+}
+
 export function adminMutationError(error: unknown) {
   const message = error instanceof Error ? error.message : String(error);
+  if (isSessionHistoryDeleteRestriction(message)) {
+    return {
+      status: 409,
+      message: "Esta turma tem registros no Histórico de Experiências (instrutores, situação ou fotografia de validação) e não pode ser excluída. Em vez de excluir, edite a turma e mude o status para Fechada ou Cancelada — o histórico é preservado.",
+    };
+  }
   if (message.includes("CAPACITY_BELOW_OCCUPANCY")) {
     return { status: 409, message: "A capacidade não pode ficar abaixo das vagas já ocupadas." };
   }

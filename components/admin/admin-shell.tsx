@@ -10,6 +10,7 @@ import {
   CalendarClock,
   CalendarDays,
   ClipboardCheck,
+  History,
   LayoutDashboard,
   LogOut,
   MapPin,
@@ -36,7 +37,7 @@ const operations = [
 
 type NavItem = { href: string; label: string; icon: typeof LayoutDashboard; badge?: string };
 
-function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistEnabled, couponsEnabled }: { children: ReactNode; profile: AdminProfile; bases: AdminBase[]; standbyEnabled: boolean; waitlistEnabled: boolean; couponsEnabled: boolean }) {
+function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistEnabled, couponsEnabled, historyEnabled }: { children: ReactNode; profile: AdminProfile; bases: AdminBase[]; standbyEnabled: boolean; waitlistEnabled: boolean; couponsEnabled: boolean; historyEnabled: boolean }) {
   const pathname = usePathname();
   const router = useRouter();
   const { notify } = useToast();
@@ -133,6 +134,11 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
                 // existir), e só com o painel da lista ligado.
                 .flatMap((item) => item.href === (standbyEnabled ? "/admin/stand-by" : "/admin/reservas") && waitlistEnabled
                   ? [item, { href: "/admin/lista-de-espera", label: "Lista de espera", icon: BellRing }]
+                  : [item])
+                // "Histórico de Experiências" logo depois da Lista de Presença,
+                // só com o painel ligado (a rota também confere a flag no servidor).
+                .flatMap((item) => item.href === "/admin/presenca" && historyEnabled
+                  ? [item, { href: "/admin/historico", label: "Histórico de Experiências", icon: History }]
                   : [item]),
               ...(canManageTeam(profile.role) ? [{ href: "/admin/equipe", label: "Equipe", icon: UsersRound }] : []),
             ].map(renderItem)}
@@ -188,6 +194,6 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
   );
 }
 
-export function AdminShell({ children, profile, bases = [], standbyEnabled = false, waitlistEnabled = false, couponsEnabled = false }: { children: ReactNode; profile: AdminProfile; bases?: AdminBase[]; standbyEnabled?: boolean; waitlistEnabled?: boolean; couponsEnabled?: boolean }) {
-  return <ToastProvider><AdminShellContent profile={profile} bases={bases} standbyEnabled={standbyEnabled} waitlistEnabled={waitlistEnabled} couponsEnabled={couponsEnabled}>{children}</AdminShellContent></ToastProvider>;
+export function AdminShell({ children, profile, bases = [], standbyEnabled = false, waitlistEnabled = false, couponsEnabled = false, historyEnabled = false }: { children: ReactNode; profile: AdminProfile; bases?: AdminBase[]; standbyEnabled?: boolean; waitlistEnabled?: boolean; couponsEnabled?: boolean; historyEnabled?: boolean }) {
+  return <ToastProvider><AdminShellContent profile={profile} bases={bases} standbyEnabled={standbyEnabled} waitlistEnabled={waitlistEnabled} couponsEnabled={couponsEnabled} historyEnabled={historyEnabled}>{children}</AdminShellContent></ToastProvider>;
 }

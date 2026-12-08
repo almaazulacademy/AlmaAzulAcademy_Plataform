@@ -154,6 +154,25 @@ async function historyDatabase() {
 const h = await historyDatabase();
 const { rows, one, call } = h;
 
+/**
+ * Histórico das observações na ordem das alterações. A sequência de verdade é
+ * a revisão que o banco grava em cada entrada (controle otimista: a revisão N+1
+ * só existe depois que a N foi confirmada). `created_at` é `now()`, o início da
+ * transação: no Postgres tem microssegundos, mas o relógio do PGlite tem
+ * milissegundos e chamadas seguidas empatam — e aí `order by created_at, id`
+ * desempata por um uuid aleatório. Por isso a ordem vem da revisão, e o tempo
+ * é conferido à parte: nunca anda para trás.
+ */
+async function notesHistory(session: string) {
+  const entries = [...(await h.audit(session, "SESSION_NOTES_UPDATED"))]
+    .sort((a, b) => Number(a.metadata.revision) - Number(b.metadata.revision));
+  assert.deepEqual(entries.map((a) => a.metadata.revision), entries.map((_, i) => i + 1), "uma entrada por revisão, sem lacuna");
+  for (let i = 1; i < entries.length; i += 1) {
+    assert.ok(new Date(entries[i].created_at) >= new Date(entries[i - 1].created_at), "o horário acompanha a revisão");
+  }
+  return entries;
+}
+
 // --- Estrutura, aditividade e privilégios ------------------------------------
 
 test("a migration é aditiva: nenhuma função, tabela, coluna, gatilho ou política anterior muda", async () => {
@@ -695,7 +714,8 @@ test("observações: revisão, histórico na auditoria e barreira contra dado pe
 
   await h.updateNotes(session, 1, "Remada adiada 30 minutos");
   await h.updateNotes(session, 2, null);
-  const history = await h.audit(session, "SESSION_NOTES_UPDATED");
+  const history = await notesHistory(session);
+  assert.equal(history.length, 3);
   assert.deepEqual(history.map((a) => [a.metadata.previousNotes, a.metadata.notes]), [
     [null, "Vento forte em 08/12/2026, saída às 16h30"],
     ["Vento forte em 08/12/2026, saída às 16h30", "Remada adiada 30 minutos"],
@@ -733,7 +753,9 @@ test("observações no limite: 2000 caracteres que viram escapes no JSON cabem n
   const control = "\u0001".repeat(1999) + "x"; // \u0001 vira 6 bytes no JSON
   await h.updateNotes(session, 0, heavy);
   await h.updateNotes(session, 1, control);
-  const [, last] = await h.audit(session, "SESSION_NOTES_UPDATED");
+  const history = await notesHistory(session);
+  assert.equal(history.length, 2);
+  const last = history[1];
   assert.equal(last.metadata.previousNotes, heavy);
   assert.equal(last.metadata.notes, control);
 });
