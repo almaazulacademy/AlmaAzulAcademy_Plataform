@@ -127,4 +127,41 @@ select 'restauracao: funcoes_public=' || (select count(*) from pg_proc p join pg
   || ' restricoes_nao_validadas=' || (select count(*) from pg_constraint where not convalidated);
 SQL
 trap - ERR
+
+# 7. Conferência contra o manifesto (só na restauração completa): a impressão
+# digital estrutural e as contagens de linhas tiradas no snapshot do backup
+# precisam se repetir no banco restaurado. Resultado vira o registro de
+# recuperação usado pela retenção — sem nenhum dado pessoal.
+CHECK_DADOS="nao_verificado"; CHECK_ESTRUTURA="nao_verificado"; CHECK_PERMISSOES="nao_verificado"; CHECK_FUNC="nao_verificado"
+if [ "$SCOPE" = "completo" ]; then
+  psql "$TARGET_DB_URL" -X -q -At -F '|' -v ON_ERROR_STOP=1 -f "$HERE/catalog.sql" > "$WORK/catalog.out" 2> "$WORK/err.catalogo" \
+    || { show_masked_errors "$WORK"; refuse 8 "não foi possível calcular a impressão digital do destino."; }
+  DIVERGE=$(node -e '
+    const m = require(process.argv[1]).catalogo;
+    if (!m) { console.log("manifesto_sem_catalogo"); process.exit(0); }
+    const got = Object.fromEntries(require("fs").readFileSync(process.argv[2], "utf8").trim().split("\n").map((l) => { const [c, h, n] = l.split("|"); return [c, h + "|" + n]; }));
+    console.log(Object.keys(m).filter((c) => m[c] !== got[c]).join(" "));
+  ' "$WORK/manifest.json" "$WORK/catalog.out")
+  ok_unless() { case " $DIVERGE " in *" manifesto_sem_catalogo "*) echo "nao_verificado" ;; *) for c in "$@"; do case " $DIVERGE " in *" $c "*) echo "falhou"; return ;; esac; done; echo "ok" ;; esac; }
+  CHECK_DADOS=$(ok_unless linhas)
+  CHECK_ESTRUTURA=$(ok_unless funcoes rls politicas restricoes gatilhos indices colunas sequencias tipos)
+  CHECK_PERMISSOES=$(ok_unless privilegios)
+  FUNC=$(psql "$TARGET_DB_URL" -X -q -At -v ON_ERROR_STOP=1 2>> "$WORK/err.conferencia" <<'SQL'
+select (select count(*) from pg_constraint where not convalidated)
+     + (select count(*) from pg_trigger t where not t.tgisinternal and not exists (select 1 from pg_proc p where p.oid = t.tgfoid));
+SQL
+)
+  [ "$FUNC" = "0" ] && CHECK_FUNC="ok" || CHECK_FUNC="falhou"
+  echo "conferencia_manifesto: dados=${CHECK_DADOS} estrutura=${CHECK_ESTRUTURA} permissoes=${CHECK_PERMISSOES} funcionamento=${CHECK_FUNC} divergentes=${DIVERGE:-nenhuma}"
+fi
+RESULT="ok"
+for c in "$CHECK_DADOS" "$CHECK_ESTRUTURA" "$CHECK_PERMISSOES" "$CHECK_FUNC"; do [ "$c" = "ok" ] || RESULT="falhou"; done
+[ "$SCOPE" = "completo" ] || RESULT="seletiva"
+SCRIPTS_VERSION="${SCRIPTS_VERSION:-$(git -C "$HERE" rev-parse --short=12 HEAD 2>/dev/null || echo desconhecida)}"
+RECORD=$(printf '{"backupName":"%s","sha256":"%s","testedAt":"%s","result":"%s","scriptsVersion":"%s","scope":"%s","seconds":%s,"checks":{"dados":"%s","estrutura":"%s","permissoes":"%s","funcionamento":"%s"}}' \
+  "$BACKUP_NAME" "$EXPECTED_SHA" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$RESULT" "$SCRIPTS_VERSION" "$SCOPE" "$T_RESTORE" \
+  "$CHECK_DADOS" "$CHECK_ESTRUTURA" "$CHECK_PERMISSOES" "$CHECK_FUNC")
+echo "registro_recuperacao=${RECORD}"
+if [ -n "${RECOVERY_RECORD_FILE:-}" ]; then printf '%s\n' "$RECORD" >> "$RECOVERY_RECORD_FILE"; fi
+if [ "$RESULT" = "falhou" ]; then echo "RECUSADO: o banco restaurado não confere com o manifesto (${DIVERGE})." >&2; exit 8; fi
 echo "restauracao: ok escopo=${SCOPE} segundos=${T_RESTORE}"

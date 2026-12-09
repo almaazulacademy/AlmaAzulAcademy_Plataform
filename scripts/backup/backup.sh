@@ -88,6 +88,15 @@ for _ in $(seq 1 300); do [ -s "$WORK/snap.out" ] && break; kill -0 "$SNAP_PID" 
 SNAPSHOT="$(head -n1 "$WORK/snap.out" 2>/dev/null || true)"
 [[ "$SNAPSHOT" =~ ^[0-9A-F-]+$ ]] || { echo "não foi possível exportar o snapshot" >&2; false; }
 
+# 1b. Impressão digital estrutural e contagens de linhas, NO MESMO snapshot
+# (nenhum dado de cliente: só definições, privilégios e contagens). Vai para o
+# manifesto; a restauração recalcula e compara sem precisar da produção.
+STEP="catalogo"
+{ echo "begin isolation level repeatable read read only;"; echo "set transaction snapshot '${SNAPSHOT}';"; cat "$HERE/catalog.sql"; echo "commit;"; } \
+  | psql "$SOURCE_DB_URL" -X -q -At -F '|' -v ON_ERROR_STOP=1 > "$WORK/catalog.out" 2> "$WORK/err.catalogo"
+[ "$(grep -cE '^[a-z]+\|[0-9a-f]{32}\|[0-9]+$' "$WORK/catalog.out")" = "11" ] || { echo "impressão digital estrutural incompleta" >&2; false; }
+CATALOG_JSON=$(awk -F'|' 'BEGIN{printf "{"} {printf "%s\"%s\": \"%s|%s\"", (NR>1?", ":""), $1, $2, $3} END{printf "}"}' "$WORK/catalog.out")
+
 # 2. Exportação.
 STEP="exportacao"
 T0=$(date +%s)
@@ -167,7 +176,7 @@ STEP="manifesto"
 FINISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat > "$WORK/manifest.json" <<JSON
 {
-  "formato": 2,
+  "formato": 3,
   "status": "ok",
   "nome": "${NAME}",
   "rotulo": "${LABEL}",
@@ -183,8 +192,9 @@ cat > "$WORK/manifest.json" <<JSON
   "pg_dump": "${PG_DUMP_VERSION}",
   "age": "${AGE_VERSION}",
   "indice": { "tabelas_public": ${TABLES}, "tabelas_com_dados": ${DATA_ENTRIES}, "funcoes": ${FUNCTIONS}, "gatilhos": ${TRIGGERS}, "politicas": ${POLICIES}, "sequencias": ${SEQUENCES}, "indices": ${INDEXES}, "restricoes": ${CONSTRAINTS}, "permissoes": ${ACLS} },
+  "catalogo": ${CATALOG_JSON},
   "segundos": { "exportacao": ${T_EXPORT}, "envio": ${T_UPLOAD} },
-  "etapas": { "snapshot": "ok", "exportacao": "ok", "conferencia_do_dump": "ok", "criptografia": "ok", "envio": "ok", "verificacao_do_objeto": "ok" }
+  "etapas": { "snapshot": "ok", "catalogo": "ok", "exportacao": "ok", "conferencia_do_dump": "ok", "criptografia": "ok", "envio": "ok", "verificacao_do_objeto": "ok" }
 }
 JSON
 put_new "$WORK/manifest.json" "${KEY}.manifest.json"

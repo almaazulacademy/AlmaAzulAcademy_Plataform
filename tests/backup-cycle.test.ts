@@ -22,6 +22,7 @@ import { after, test } from "node:test";
 
 import pg from "pg";
 
+import { planRetention } from "../scripts/backup/retention.mjs";
 import { aclsEqualToDefault, catalog, catalogDiff, reparsedChecks, sameIgnoringParens, unexplainedAclDiffs } from "./support/catalog.ts";
 import { BOOTSTRAP, realDatabase, realDatabaseUrl, type RealDatabase } from "./support/real-database.ts";
 
@@ -184,6 +185,17 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   const restore = sh("restore.sh", { BACKUP_DEST: dest, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: target.url, RESTORE_TARGET_CODE: target.code });
   assert.equal(restore.status, 0, restore.stderr);
   assert.match(restore.stdout, /restricoes_nao_validadas=0/);
+  // Conferência contra o manifesto (a mesma do teste mensal manual) e o
+  // registro de recuperação que a retenção exige.
+  assert.equal(Object.keys(manifest.catalogo).length, 11, "o manifesto traz a impressão digital do snapshot");
+  assert.match(restore.stdout, /conferencia_manifesto: dados=ok estrutura=ok permissoes=ok funcionamento=ok divergentes=nenhuma/);
+  const record = JSON.parse(restore.stdout.match(/registro_recuperacao=(\{.*\})/)![1]);
+  assert.equal(record.result, "ok");
+  assert.equal(record.sha256, manifest.sha256);
+  assert.equal(record.backupName, name);
+  const planned = planRetention([{ name, label: "diario", status: "ok", finishedAt: manifest.fim, sha256: manifest.sha256 }], { now: new Date(Date.parse(manifest.fim) + 60_000), recoveries: [{ ...record, scriptsVersion: /^[0-9a-f]{7,40}$/.test(record.scriptsVersion) ? record.scriptsVersion : "0000000" }] });
+  assert.equal(planned.reason, "ok", "o registro produzido pela restauração é aceito como evidência");
+  assert.equal(planned.provenRecoverable, name);
   assert.deepEqual(await fingerprints(target.client), await fingerprints(src), "conteúdo idêntico, tabela a tabela");
   const [catSource, catTarget] = [await catalog(src), await catalog(target.client)];
   // (a) ACL bruta: NULL e ACL explícita igual a acldefault() são a mesma
@@ -295,6 +307,19 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   assert.equal((await authOrphans(snapTarget.client)).orphans, 0, "os dois dumps formam um estado coerente");
   t.diagnostic(`snapshot: usuarios_origem_agora=${usersBefore + 1} usuarios_no_backup=${usersBefore} storage_origem_agora=0 storage_no_backup=${storageBefore}`);
   await src.query(`delete from auth.users where id = '00000000-0000-4000-8000-00000000c0c0'`);
+
+  // 7. Restauração que NÃO confere com o manifesto: falha e registra "falhou".
+  const divergent = `file://${join(dir, "divergente")}`;
+  execFileSync("cp", ["-R", join(dir, "destino"), join(dir, "divergente")]);
+  writeFileSync(join(dir, "divergente", manifestName), JSON.stringify({ ...manifest, catalogo: { ...manifest.catalogo, privilegios: "0".repeat(32) + "|1" } }));
+  const divTarget = await emptyDatabase(SERVER!);
+  cleanup.push(() => divTarget.drop());
+  const divRun = sh("restore.sh", { BACKUP_DEST: divergent, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: divTarget.url, RESTORE_TARGET_CODE: divTarget.code });
+  assert.equal(divRun.status, 8, divRun.stderr);
+  assert.match(divRun.stdout, /permissoes=falhou/);
+  const divRecord = JSON.parse(divRun.stdout.match(/registro_recuperacao=(\{.*\})/)![1]);
+  assert.equal(divRecord.result, "falhou");
+  assert.deepEqual(planRetention([{ name, label: "diario", status: "ok", finishedAt: manifest.fim, sha256: manifest.sha256 }], { now: new Date(Date.parse(manifest.fim) + 60_000), recoveries: [divRecord] }).delete, []);
 
   const fresh = await emptyDatabase(SERVER!);
   cleanup.push(() => fresh.drop());
