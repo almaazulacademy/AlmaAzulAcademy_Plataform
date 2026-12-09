@@ -35,7 +35,7 @@ if (process.env.CI && skip) {
 
 // O que o Supabase tem de fábrica além do BOOTSTRAP comum: identidades, Storage
 // e o registro nativo de migrations. Igual na origem e no destino (um projeto novo).
-const SUPABASE_EXTRA = `
+export const SUPABASE_EXTRA = `
   create table auth.identities (id uuid primary key, user_id uuid references auth.users(id) on delete cascade, provider text not null);
   create schema storage;
   create table storage.buckets (id text primary key, name text not null, public boolean default false);
@@ -78,7 +78,7 @@ async function emptyDatabase(server: string) {
 }
 
 /** Impressão digital do conteúdo de cada tabela (md5 das linhas ordenadas). */
-async function fingerprints(client: pg.Client) {
+export async function fingerprints(client: Pick<pg.Client, "query">) {
   const { rows: tables } = await client.query(
     `select format('%I.%I', schemaname, tablename) as t from pg_tables
       where schemaname = 'public' or (schemaname, tablename) in (('auth','users'),('auth','identities'),('storage','buckets'),('storage','objects'),('supabase_migrations','schema_migrations'))
@@ -125,7 +125,7 @@ async function authOrphans(client: pg.Client) {
 }
 
 /** Dados fictícios representativos: equipe, turmas, reservas, histórico e auditoria. */
-async function seed(client: pg.Client) {
+export async function seed(client: Pick<pg.Client, "query">) {
   const { rows: [exp] } = await client.query(`select id from public.experiences order by id limit 1`);
   const admin = "00000000-0000-4000-8000-0000000000a1";
   const instructor = "00000000-0000-4000-8000-0000000000b1";
@@ -141,9 +141,9 @@ async function seed(client: pg.Client) {
     [exp.id],
   );
   await client.query(
-    `insert into public.reservations (id, public_code, idempotency_key, experience_id, session_id, status, full_name, cpf_hash, phone, email, quantity, unit_price_cents, expires_at)
-     select gen_random_uuid(), 'F' || lpad(g::text, 6, '0'), 'idem-' || g, $1, ('00000000-0000-4000-9000-' || lpad((1 + g % 120)::text, 12, '0'))::uuid,
-            (array['CONFIRMED','CANCELLED','EXPIRED'])[1 + g % 3]::public.reservation_status, 'Cliente Fictício ' || g, md5('cpf' || g), '+55619900' || lpad(g::text, 5, '0'),
+    `insert into public.reservations (id, public_code, idempotency_key, experience_id, session_id, status, full_name, cpf_hash, cpf_last4, phone, email, quantity, unit_price_cents, expires_at)
+     select gen_random_uuid(), 'F' || lpad(g::text, 6, '0'), gen_random_uuid(), $1, ('00000000-0000-4000-9000-' || lpad((1 + g % 120)::text, 12, '0'))::uuid,
+            (array['CONFIRMED','CANCELLED','EXPIRED'])[1 + g % 3]::public.reservation_status, 'Cliente Fictício ' || g, md5('cpf' || g), lpad((g % 10000)::text, 4, '0'), '+55619900' || lpad(g::text, 5, '0'),
             'cliente' || g || '@exemplo.test', 1 + g % 3, 7000, now() + interval '1 day'
        from generate_series(1, 3000) g`,
     [exp.id],
