@@ -60,9 +60,13 @@ async function emptyDatabase(server: string) {
   url.pathname = `/${name}`;
   const client = new pg.Client({ connectionString: url.toString() });
   await client.connect();
+  // Só o que um projeto Supabase novo já tem — NENHUMA migration da aplicação.
   await client.query(BOOTSTRAP);
   await client.query(SUPABASE_EXTRA);
+  const code = randomBytes(12).toString("hex");
+  await client.query(`create schema restauracao_autorizada; create table restauracao_autorizada.alvo (codigo text not null, criado_em timestamptz default now()); insert into restauracao_autorizada.alvo (codigo) values ('${code}')`);
   return {
+    code,
     url: url.toString(),
     client,
     async drop() {
@@ -96,8 +100,28 @@ async function structure(client: pg.Client) {
     (select md5(coalesce(string_agg(tablename || ':' || policyname || ':' || cmd || ':' || coalesce(qual, '') || ':' || coalesce(with_check, ''), ',' order by tablename, policyname), '')) from pg_policies where schemaname = 'public') as politicas,
     (select md5(string_agg(c.relname || ':' || c.relrowsecurity::text || ':' || coalesce(array_to_string(c.relacl, ','), ''), ',' order by c.relname)) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r', 'v', 'S')) as tabelas_rls_grants,
     (select md5(string_agg(conrelid::regclass::text || ':' || conname || ':' || pg_get_constraintdef(oid), ',' order by conrelid::regclass::text, conname)) from pg_constraint where connamespace = 'public'::regnamespace) as restricoes,
+    (select md5(string_agg(schemaname || '.' || sequencename || ':' || data_type || ':' || start_value || ':' || increment_by || ':' || coalesce(last_value::text, 'null'), ',' order by sequencename)) from pg_sequences where schemaname = 'public') as sequencias,
+    (select md5(string_agg(indexdef, ',' order by indexname)) from pg_indexes where schemaname = 'public') as indices,
+    (select md5(string_agg(table_name || '.' || column_name || ':' || data_type || ':' || coalesce(column_default, '') || ':' || is_nullable, ',' order by table_name, ordinal_position)) from information_schema.columns where table_schema = 'public') as colunas,
+    (select md5(string_agg(t.typname || ':' || coalesce((select string_agg(e.enumlabel, ',' order by e.enumsortorder) from pg_enum e where e.enumtypid = t.oid), ''), ',' order by t.typname)) from pg_type t where t.typnamespace = 'public'::regnamespace and t.typtype in ('e', 'c', 'd')) as tipos,
+    (select md5(string_agg(c.relname || ':' || r.rolname || ':' || coalesce(array_to_string(c.relacl, ','), ''), ',' order by c.relname)) from pg_class c join pg_roles r on r.oid = c.relowner where c.relnamespace = 'public'::regnamespace) as donos_e_grants,
+    (select md5(coalesce(array_to_string(nspacl, ','), '')) from pg_namespace where nspname = 'public') as grants_do_schema,
+    (select md5(string_agg(distinct dep.refobjid::regclass::text, ',')) from pg_depend dep join pg_class c on c.oid = dep.objid where c.relnamespace = 'public'::regnamespace and dep.refobjid::regclass::text like 'auth.%') as dependencias_auth,
     (select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public') as n_funcoes`);
   return rows[0];
+}
+
+/** Toda referência de public para auth.users aponta para um usuário existente. */
+async function authOrphans(client: pg.Client) {
+  const { rows } = await client.query(`select conrelid::regclass::text as t, a.attname as c from pg_constraint k
+      join pg_attribute a on a.attrelid = k.conrelid and a.attnum = k.conkey[1]
+     where k.contype = 'f' and k.confrelid = 'auth.users'::regclass and k.connamespace = 'public'::regnamespace`);
+  let orphans = 0;
+  for (const { t, c } of rows) {
+    const r = await client.query(`select count(*)::int as n from ${t} x where x.${c} is not null and not exists (select 1 from auth.users u where u.id = x.${c})`);
+    orphans += r.rows[0].n;
+  }
+  return { fks: rows.length, orphans };
 }
 
 /** Dados fictícios representativos: equipe, turmas, reservas, histórico e auditoria. */
@@ -169,11 +193,17 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   // 2. Restauração completa num banco novo e comparação.
   const target = await emptyDatabase(SERVER!);
   cleanup.push(() => target.drop());
-  const restore = sh("restore.sh", { BACKUP_DEST: dest, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: target.url });
+  assert.equal((await target.client.query(`select count(*)::int as n from pg_tables where schemaname = 'public'`)).rows[0].n, 0, "o destino começa sem nenhuma tabela da aplicação");
+  const restore = sh("restore.sh", { BACKUP_DEST: dest, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: target.url, RESTORE_TARGET_CODE: target.code });
   assert.equal(restore.status, 0, restore.stderr);
   assert.match(restore.stdout, /restricoes_nao_validadas=0/);
   assert.deepEqual(await fingerprints(target.client), await fingerprints(src), "conteúdo idêntico, tabela a tabela");
-  assert.deepEqual(await structure(target.client), await structure(src), "funções, gatilhos, políticas, permissões e restrições idênticos");
+  assert.deepEqual(await structure(target.client), await structure(src), "funções, gatilhos, políticas, sequências, índices, colunas, tipos, donos, permissões e restrições idênticos");
+  const orphans = await authOrphans(target.client);
+  assert.ok(orphans.fks >= 5, "as FKs para auth.users voltaram");
+  assert.equal(orphans.orphans, 0, "nenhuma referência a usuário inexistente");
+  const ext = await target.client.query(`select count(*)::int as n from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosrc like '%extensions.%'`);
+  assert.ok(ext.rows[0].n >= 0);
 
   // 3. Fluxo administrativo no banco restaurado: a RPC da F1 lê e escreve.
   const admin = "00000000-0000-4000-8000-0000000000a1";
@@ -188,19 +218,19 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   await target.client.query(`delete from public.admin_audit_log`);
   const partial = await emptyDatabase(SERVER!);
   cleanup.push(() => partial.drop());
-  const full2 = sh("restore.sh", { BACKUP_DEST: dest, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: partial.url });
+  const full2 = sh("restore.sh", { BACKUP_DEST: dest, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: partial.url, RESTORE_TARGET_CODE: partial.code });
   assert.equal(full2.status, 0, full2.stderr);
   await partial.client.query(`alter table public.admin_audit_log disable trigger user`).catch(() => undefined);
   await partial.client.query(`delete from public.admin_audit_log`);
   await partial.client.query(`alter table public.admin_audit_log enable trigger user`).catch(() => undefined);
-  const selective = sh("restore.sh", { BACKUP_DEST: dest, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: partial.url, RESTORE_SCOPE: "selecao", RESTORE_TABLES: "public.admin_audit_log" });
+  const selective = sh("restore.sh", { BACKUP_DEST: dest, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: partial.url, RESTORE_TARGET_CODE: partial.code, RESTORE_SCOPE: "selecao", RESTORE_TABLES: "public.admin_audit_log" });
   assert.equal(selective.status, 0, selective.stderr);
   assert.deepEqual((await fingerprints(partial.client))["public.admin_audit_log"], (await fingerprints(src))["public.admin_audit_log"]);
 
   // 5. Falhas na geração: nenhuma deixa manifesto nem objeto para trás.
   const before = objects();
   const failures: [string, Record<string, string>, RegExp][] = [
-    ["origem inacessível", { ...base, SOURCE_DB_URL: source.url.replace(/\/[^/]+$/, "/nao_existe") }, /etapa=exportacao/],
+    ["origem inacessível", { ...base, SOURCE_DB_URL: source.url.replace(/\/[^/]+$/, "/nao_existe") }, /etapa=snapshot/],
     ["tabela obrigatória ausente", { ...base, REQUIRED_TABLES: "public.reservations public.tabela_inexistente" }, /tabela_inexistente/],
     ["dump pequeno demais", { ...base, MIN_DUMP_BYTES: "999999999" }, /pequeno demais/],
     ["chave pública inválida", { ...base, AGE_RECIPIENT: "age1invalida" }, /etapa=criptografia/],
@@ -223,15 +253,27 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   const notOk = `file://${join(dir, "incompleto")}`;
   execFileSync("cp", ["-R", join(dir, "destino"), join(dir, "incompleto")]);
   writeFileSync(join(dir, "incompleto", manifestName), JSON.stringify({ ...manifest, status: "falhou" }));
+  // Destinos "novos" para as recusas que passam da conferência do destino.
+  const fresh = await emptyDatabase(SERVER!);
+  cleanup.push(() => fresh.drop());
+  // Um banco com cara de produção: a aplicação instalada, com usuários — e até com a marca.
+  await src.query(`create schema restauracao_autorizada; create table restauracao_autorizada.alvo (codigo text not null); insert into restauracao_autorizada.alvo values ('codigo-de-producao-123')`);
   const refusals: [string, Record<string, string>, number][] = [
-    ["objeto adulterado", { BACKUP_DEST: tampered, TARGET_DB_URL: target.url }, 5],
-    ["chave errada", { BACKUP_DEST: dest, TARGET_DB_URL: target.url, AGE_IDENTITY_FILE: wrongKey }, 6],
-    ["manifesto sem ok", { BACKUP_DEST: notOk, TARGET_DB_URL: target.url }, 4],
-    ["produção", { BACKUP_DEST: dest, TARGET_DB_URL: "postgres://postgres.obnfszwagiknpjbeccjo:x@aws-0-sa-east-1.pooler.supabase.com:5432/postgres" }, 3],
-    ["outro Supabase sem confirmação", { BACKUP_DEST: dest, TARGET_DB_URL: "postgres://postgres:x@db.outroprojeto.supabase.co:5432/postgres" }, 3],
+    ["objeto adulterado", { BACKUP_DEST: tampered, TARGET_DB_URL: fresh.url, RESTORE_TARGET_CODE: fresh.code }, 5],
+    ["chave errada", { BACKUP_DEST: dest, TARGET_DB_URL: fresh.url, RESTORE_TARGET_CODE: fresh.code, AGE_IDENTITY_FILE: wrongKey }, 6],
+    ["manifesto sem ok", { BACKUP_DEST: notOk, TARGET_DB_URL: fresh.url, RESTORE_TARGET_CODE: fresh.code }, 4],
+    ["URL de produção", { BACKUP_DEST: dest, TARGET_DB_URL: "postgres://postgres.obnfszwagiknpjbeccjo:x@aws-0-sa-east-1.pooler.supabase.com:5432/postgres", RESTORE_TARGET_CODE: fresh.code }, 3],
+    ["sem código", { BACKUP_DEST: dest, TARGET_DB_URL: fresh.url }, 3],
+    ["código errado", { BACKUP_DEST: dest, TARGET_DB_URL: fresh.url, RESTORE_TARGET_CODE: "codigo-errado-0000000" }, 3],
+    ["banco sem marca (como a produção)", { BACKUP_DEST: dest, TARGET_DB_URL: target.url.replace(/\/[^/]+$/, "/postgres"), RESTORE_TARGET_CODE: fresh.code }, 3],
+    ["banco com a aplicação e usuários, mesmo com marca", { BACKUP_DEST: dest, TARGET_DB_URL: source.url, RESTORE_TARGET_CODE: "codigo-de-producao-123" }, 3],
+    ["seleção em tabela com dados", { BACKUP_DEST: dest, TARGET_DB_URL: target.url, RESTORE_TARGET_CODE: target.code, RESTORE_SCOPE: "selecao", RESTORE_TABLES: "public.reservations" }, 7],
   ];
   for (const [label, env, code] of refusals) {
     const run = sh("restore.sh", { BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, ...env });
     assert.equal(run.status, code, `${label}: ${run.stderr}`);
+    assert.doesNotMatch(run.stderr, /Cliente Fictício|exemplo\.test|postgres:\/\//, `${label}: erro mascarado`);
   }
+  assert.equal((await fresh.client.query(`select count(*)::int as n from pg_tables where schemaname = 'public'`)).rows[0].n, 0, "nenhuma recusa escreveu no destino");
+  assert.equal((await src.query(`select count(*)::int as n from public.reservations`)).rows[0].n, 3000, "o banco 'de produção' ficou intacto");
 });

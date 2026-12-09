@@ -38,7 +38,9 @@ jobs:
     environment: backup-producao
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      # Versões fixadas: ação por SHA (v4.2.2); cliente PostgreSQL 17 do PGDG
+      # (a versão exata fica registrada no manifesto); age do Ubuntu 24.04.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
 
       - name: Instalar cliente PostgreSQL 17 e age
         run: |

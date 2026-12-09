@@ -3,23 +3,30 @@
 #
 # Uma execução só conta como bem-sucedida quando TODAS as etapas passam e o
 # manifesto com "status": "ok" é gravado no destino. O manifesto é o último
-# objeto a ser enviado: um backup sem manifesto é, por definição, incompleto.
+# objeto enviado: um backup sem manifesto é, por definição, incompleto.
+#
+# Exportação: dois pg_dump que leem o MESMO snapshot transacional, exportado por
+# uma sessão que fica aberta até o fim (pg_export_snapshot + --snapshot):
+#   1. schema public inteiro: tabelas, dados, funções, sequências, índices,
+#      gatilhos, políticas RLS, restrições, tipos e permissões;
+#   2. só os DADOS de auth.users, auth.identities, storage.buckets,
+#      storage.objects e supabase_migrations.schema_migrations.
+# (No pg_dump, --schema não tem efeito quando --table é usado e objetos que não
+# são tabelas deixam de sair; por isso são dois dumps, não um.)
 #
 # Entradas (variáveis de ambiente):
 #   SOURCE_DB_URL     conexão Postgres de origem (session pooler em produção).
 #   AGE_RECIPIENT     chave PÚBLICA age (age1...). A privada nunca passa por aqui.
 #   BACKUP_DEST       file:///caminho  ou  s3://bucket/prefixo
-#   S3_ENDPOINT_URL   obrigatório para s3:// (endpoint S3 do R2 ou do B2).
-#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY  credencial só de escrita/leitura
-#                     do prefixo (s3://).
-#   BACKUP_LABEL      opcional: "diario" (padrão), "mensal" ou "extraordinario".
-#   REQUIRED_TABLES   opcional: lista (espaço) de schema.tabela que precisam ter
-#                     dados no dump; padrão em required-tables.txt.
-#   MIN_DUMP_BYTES    opcional: tamanho mínimo aceitável do dump (padrão 20000).
-#   RUN_ID            opcional: identificador da execução (GITHUB_RUN_ID).
+#   S3_ENDPOINT_URL   obrigatório para s3://.
+#   AWS_ACCESS_KEY_ID / AWS_SECRET_ACCESS_KEY  credencial de ENVIO (s3://).
+#   BACKUP_LABEL      "diario" (padrão), "mensal" ou "extraordinario".
+#   REQUIRED_TABLES   lista (espaço) de schema.tabela obrigatórias no dump.
+#   MIN_DUMP_BYTES    tamanho mínimo aceitável do dump principal (padrão 20000).
+#   RUN_ID            identificador da execução (GITHUB_RUN_ID).
 #
-# Nada de dado pessoal ou segredo vai para a saída: só nomes de etapa, tamanhos,
-# contagens de entradas do índice do dump e somas SHA-256.
+# Saída: só nomes de etapa, tamanhos, contagens do índice e SHA-256. A saída de
+# erro das ferramentas vai para arquivo e só é mostrada depois de mascarada.
 
 set -Eeuo pipefail
 umask 077
@@ -30,114 +37,123 @@ export LC_ALL=C
 : "${BACKUP_DEST:?BACKUP_DEST não definida}"
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+# shellcheck source=lib.sh
+. "$HERE/lib.sh"
 LABEL="${BACKUP_LABEL:-diario}"
 MIN_DUMP_BYTES="${MIN_DUMP_BYTES:-20000}"
 RUN_ID="${RUN_ID:-${GITHUB_RUN_ID:-local}}"
 REQUIRED_TABLES="${REQUIRED_TABLES:-$(grep -v '^#' "$HERE/required-tables.txt" | tr '\n' ' ')}"
+AUX_TABLES="auth.users auth.identities storage.buckets storage.objects supabase_migrations.schema_migrations"
 
 case "$LABEL" in diario|mensal|extraordinario) ;; *) echo "BACKUP_LABEL inválido" >&2; exit 2 ;; esac
 case "$AGE_RECIPIENT" in age1*) ;; *) echo "AGE_RECIPIENT precisa ser uma chave pública age (age1...)" >&2; exit 2 ;; esac
 
 STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
-NAME="alma-azul-${LABEL}-${STAMP}"
+NAME="alma-azul-${LABEL}-${STAMP}-${RUN_ID}"
 WORK="$(mktemp -d)"
 STEP="inicio"
+UPLOADED=""
 
-# O texto em claro só existe dentro de $WORK, que é apagado em qualquer saída.
-cleanup() { rm -rf "$WORK"; }
+cleanup() {
+  if [ -n "${SNAP_PID:-}" ]; then kill "$SNAP_PID" 2>/dev/null || true; fi
+  rm -rf "$WORK"
+}
 trap cleanup EXIT
 on_error() {
   echo "BACKUP_FALHOU etapa=${STEP} execucao=${RUN_ID}" >&2
-  # Remove o que já tiver sido enviado desta execução: sem manifesto ok, não é backup.
-  remove_remote "${NAME}.dump.age" || true
+  show_masked_errors "$WORK"
+  # Sem manifesto ok não é backup: retira o que esta execução enviou.
+  for obj in $UPLOADED; do remove_remote "$obj" || true; done
 }
 trap on_error ERR
 
-log() { echo "[backup] $*"; }
-sha() { sha256sum "$1" | cut -d' ' -f1; }
-size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
+# 0. Destino: nunca sobrescreve um backup existente.
+STEP="destino"
+for obj in "${NAME}.dump.age" "${NAME}.manifest.json"; do
+  if remote_exists "$obj"; then echo "já existe um objeto com este nome no destino" >&2; false; fi
+done
 
-put() { # put <arquivo local> <nome remoto>
-  case "$BACKUP_DEST" in
-    file://*) local dir="${BACKUP_DEST#file://}"; mkdir -p "$dir"; cp "$1" "$dir/$2.partial"; mv "$dir/$2.partial" "$dir/$2" ;;
-    s3://*) : "${S3_ENDPOINT_URL:?S3_ENDPOINT_URL não definida}"; aws s3 cp --only-show-errors --endpoint-url "$S3_ENDPOINT_URL" "$1" "${BACKUP_DEST%/}/$2" ;;
-    *) echo "BACKUP_DEST precisa começar com file:// ou s3://" >&2; return 2 ;;
-  esac
-}
-get() { # get <nome remoto> <arquivo local>
-  case "$BACKUP_DEST" in
-    file://*) cp "${BACKUP_DEST#file://}/$1" "$2" ;;
-    s3://*) aws s3 cp --only-show-errors --endpoint-url "$S3_ENDPOINT_URL" "${BACKUP_DEST%/}/$1" "$2" ;;
-  esac
-}
-remove_remote() {
-  case "$BACKUP_DEST" in
-    file://*) rm -f "${BACKUP_DEST#file://}/$1" "${BACKUP_DEST#file://}/$1.partial" ;;
-    s3://*) aws s3 rm --only-show-errors --endpoint-url "$S3_ENDPOINT_URL" "${BACKUP_DEST%/}/$1" ;;
-  esac
-}
+# 1. Snapshot compartilhado: a sessão fica aberta até os dois dumps terminarem.
+STEP="snapshot"
+mkfifo "$WORK/snap.in"
+psql "$SOURCE_DB_URL" -X -q -At -v ON_ERROR_STOP=1 < "$WORK/snap.in" > "$WORK/snap.out" 2> "$WORK/err.snapshot" &
+SNAP_PID=$!
+exec 7> "$WORK/snap.in"
+echo "begin isolation level repeatable read read only; select pg_export_snapshot();" >&7
+for _ in $(seq 1 300); do [ -s "$WORK/snap.out" ] && break; kill -0 "$SNAP_PID" 2>/dev/null || break; sleep 0.1; done
+SNAPSHOT="$(head -n1 "$WORK/snap.out" 2>/dev/null || true)"
+[[ "$SNAPSHOT" =~ ^[0-9A-F-]+$ ]] || { echo "não foi possível exportar o snapshot" >&2; false; }
 
-# 1. Exportação — UM pg_dump, portanto UM snapshot consistente de tudo.
-#    schema public inteiro (estrutura, dados, funções, gatilhos, políticas, grants)
-#    + dados de auth/storage/registro de migrations, restaurados seletivamente.
+# 2. Exportação.
 STEP="exportacao"
 T0=$(date +%s)
-pg_dump --format=custom --compress=9 --no-password \
-  --schema=public \
-  --table=auth.users --table=auth.identities \
-  --table=storage.buckets --table=storage.objects \
-  --table=supabase_migrations.schema_migrations \
-  --file "$WORK/db.dump" "$SOURCE_DB_URL"
+pg_dump --format=custom --compress=9 --no-password --snapshot="$SNAPSHOT" \
+  --schema=public --file "$WORK/public.dump" "$SOURCE_DB_URL" 2> "$WORK/err.pg_dump_public"
+AUX_ARGS=()
+for t in $AUX_TABLES; do AUX_ARGS+=(--table="$t"); done
+pg_dump --format=custom --compress=9 --no-password --snapshot="$SNAPSHOT" \
+  --data-only "${AUX_ARGS[@]}" --file "$WORK/auxiliar.dump" "$SOURCE_DB_URL" 2> "$WORK/err.pg_dump_auxiliar"
+echo "commit;" >&7
+exec 7>&-
+wait "$SNAP_PID" 2>/dev/null || true
+SNAP_PID=""
 T_EXPORT=$(( $(date +%s) - T0 ))
 
-# 2. Conferência do conteúdo pelo índice do próprio dump (sem ler dados).
+# 3. Conferência pelo índice dos próprios dumps (sem ler dados).
 STEP="conferencia_do_dump"
-pg_restore --list "$WORK/db.dump" > "$WORK/toc.txt"
-DUMP_BYTES=$(size "$WORK/db.dump")
-if [ "$DUMP_BYTES" -lt "$MIN_DUMP_BYTES" ]; then
-  echo "dump pequeno demais: ${DUMP_BYTES} bytes (mínimo ${MIN_DUMP_BYTES})" >&2; false
-fi
+pg_restore --list "$WORK/public.dump" > "$WORK/toc.public" 2> "$WORK/err.toc"
+pg_restore --list "$WORK/auxiliar.dump" > "$WORK/toc.auxiliar" 2>> "$WORK/err.toc"
+DUMP_BYTES=$(file_size "$WORK/public.dump")
+[ "$DUMP_BYTES" -ge "$MIN_DUMP_BYTES" ] || { echo "dump pequeno demais: ${DUMP_BYTES} bytes (mínimo ${MIN_DUMP_BYTES})" >&2; false; }
 MISSING=""
 for t in $REQUIRED_TABLES; do
-  grep -Eq "TABLE DATA ${t%%.*} ${t#*.} " "$WORK/toc.txt" || MISSING="$MISSING $t"
+  cat "$WORK/toc.public" "$WORK/toc.auxiliar" | grep -Eq " TABLE DATA ${t%%.*} ${t#*.} " || MISSING="$MISSING $t"
 done
-if [ -n "$MISSING" ]; then echo "tabelas obrigatórias ausentes do dump:${MISSING}" >&2; false; fi
-TOC_ENTRIES=$(grep -cv '^;' "$WORK/toc.txt")
-DATA_ENTRIES=$(grep -c ' TABLE DATA ' "$WORK/toc.txt")
-FUNCTIONS=$(grep -c ' FUNCTION public ' "$WORK/toc.txt" || true)
-TRIGGERS=$(grep -c ' TRIGGER public ' "$WORK/toc.txt" || true)
-POLICIES=$(grep -c ' POLICY public ' "$WORK/toc.txt" || true)
+for t in $AUX_TABLES; do grep -Eq " TABLE DATA ${t%%.*} ${t#*.} " "$WORK/toc.auxiliar" || MISSING="$MISSING $t"; done
+[ -z "$MISSING" ] || { echo "tabelas obrigatórias ausentes do dump:${MISSING}" >&2; false; }
+count() { grep -c "$1" "$WORK/toc.public" || true; }
+TABLES=$(count ' TABLE public ')
+DATA_ENTRIES=$(( $(count ' TABLE DATA ') + $(grep -c ' TABLE DATA ' "$WORK/toc.auxiliar" || true) ))
+FUNCTIONS=$(count ' FUNCTION public ')
+TRIGGERS=$(count ' TRIGGER public ')
+POLICIES=$(count ' POLICY public ')
+SEQUENCES=$(count ' SEQUENCE public ')
+INDEXES=$(count ' INDEX public ')
+CONSTRAINTS=$(( $(count ' CONSTRAINT public ') + $(count ' FK CONSTRAINT public ') ))
+ACLS=$(count ' ACL public ')
+for n in "$TABLES" "$FUNCTIONS"; do [ "$n" -gt 0 ] || { echo "índice sem tabelas ou funções de public" >&2; false; }; done
 PG_DUMP_VERSION=$(pg_dump --version | awk '{print $NF}')
 
-# 3. Criptografia com a chave pública; o texto em claro é apagado em seguida.
+# 4. Empacotar e cifrar com a chave pública; o texto em claro é apagado em seguida.
 STEP="criptografia"
-age --encrypt --recipient "$AGE_RECIPIENT" --output "$WORK/db.dump.age" "$WORK/db.dump"
-rm -f "$WORK/db.dump"
-ENC_BYTES=$(size "$WORK/db.dump.age")
-ENC_SHA=$(sha "$WORK/db.dump.age")
+tar -C "$WORK" -cf "$WORK/backup.tar" public.dump auxiliar.dump
+rm -f "$WORK/public.dump" "$WORK/auxiliar.dump"
+age --encrypt --recipient "$AGE_RECIPIENT" --output "$WORK/backup.tar.age" "$WORK/backup.tar" 2> "$WORK/err.age"
+rm -f "$WORK/backup.tar"
+ENC_BYTES=$(file_size "$WORK/backup.tar.age")
+ENC_SHA=$(sha_of "$WORK/backup.tar.age")
 AGE_VERSION=$(age --version 2>/dev/null || echo desconhecida)
-if [ "${BACKUP_TEST_FAULT:-}" = "corromper_envio" ] && [ "${BACKUP_DEST#file://}" != "$BACKUP_DEST" ]; then
-  # Gancho de teste (só com destino local): corrompe a cópia enviada.
-  put_orig_fault=1
-fi
 
-# 4. Envio e 5. verificação do objeto armazenado (baixa de volta e compara).
+# 5. Envio sem sobrescrita e 6. verificação do objeto armazenado.
 STEP="envio"
 T1=$(date +%s)
-put "$WORK/db.dump.age" "${NAME}.dump.age"
-if [ "${put_orig_fault:-0}" = 1 ]; then printf 'x' >> "${BACKUP_DEST#file://}/${NAME}.dump.age"; fi
+put_new "$WORK/backup.tar.age" "${NAME}.dump.age"
+UPLOADED="${NAME}.dump.age"
+if [ "${BACKUP_TEST_FAULT:-}" = "corromper_envio" ] && [ "${BACKUP_DEST#file://}" != "$BACKUP_DEST" ]; then
+  printf 'x' >> "${BACKUP_DEST#file://}/${NAME}.dump.age"   # gancho de teste, só com destino local
+fi
 T_UPLOAD=$(( $(date +%s) - T1 ))
 STEP="verificacao_do_objeto"
-get "${NAME}.dump.age" "$WORK/check.age"
-[ "$(sha "$WORK/check.age")" = "$ENC_SHA" ] || { echo "SHA-256 do objeto armazenado não confere" >&2; false; }
+get_remote "${NAME}.dump.age" "$WORK/check.age"
+[ "$(sha_of "$WORK/check.age")" = "$ENC_SHA" ] || { echo "SHA-256 do objeto armazenado não confere" >&2; false; }
 
-# 6. Manifesto — gravado por último; é o que marca o backup como completo.
+# 7. Manifesto — gravado por último; é o que marca o backup como completo.
 STEP="manifesto"
 FINISHED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 cat > "$WORK/manifest.json" <<JSON
 {
-  "formato": 1,
+  "formato": 2,
   "status": "ok",
   "nome": "${NAME}",
   "rotulo": "${LABEL}",
@@ -145,16 +161,19 @@ cat > "$WORK/manifest.json" <<JSON
   "inicio": "${STARTED_AT}",
   "fim": "${FINISHED_AT}",
   "objeto": "${NAME}.dump.age",
+  "conteudo": ["public.dump", "auxiliar.dump"],
+  "snapshot_compartilhado": true,
   "sha256": "${ENC_SHA}",
   "bytes_cifrado": ${ENC_BYTES},
-  "bytes_dump": ${DUMP_BYTES},
+  "bytes_dump_public": ${DUMP_BYTES},
   "pg_dump": "${PG_DUMP_VERSION}",
   "age": "${AGE_VERSION}",
-  "indice": { "entradas": ${TOC_ENTRIES}, "tabelas_com_dados": ${DATA_ENTRIES}, "funcoes_public": ${FUNCTIONS}, "gatilhos_public": ${TRIGGERS}, "politicas_public": ${POLICIES} },
+  "indice": { "tabelas_public": ${TABLES}, "tabelas_com_dados": ${DATA_ENTRIES}, "funcoes": ${FUNCTIONS}, "gatilhos": ${TRIGGERS}, "politicas": ${POLICIES}, "sequencias": ${SEQUENCES}, "indices": ${INDEXES}, "restricoes": ${CONSTRAINTS}, "permissoes": ${ACLS} },
   "segundos": { "exportacao": ${T_EXPORT}, "envio": ${T_UPLOAD} },
-  "etapas": { "exportacao": "ok", "conferencia_do_dump": "ok", "criptografia": "ok", "envio": "ok", "verificacao_do_objeto": "ok" }
+  "etapas": { "snapshot": "ok", "exportacao": "ok", "conferencia_do_dump": "ok", "criptografia": "ok", "envio": "ok", "verificacao_do_objeto": "ok" }
 }
 JSON
-put "$WORK/manifest.json" "${NAME}.manifest.json"
+put_new "$WORK/manifest.json" "${NAME}.manifest.json"
+UPLOADED="$UPLOADED ${NAME}.manifest.json"
 trap - ERR
-log "ok nome=${NAME} bytes=${ENC_BYTES} sha256=${ENC_SHA} tabelas_com_dados=${DATA_ENTRIES} exportacao=${T_EXPORT}s"
+echo "[backup] ok nome=${NAME} bytes=${ENC_BYTES} sha256=${ENC_SHA} tabelas_public=${TABLES} funcoes=${FUNCTIONS} exportacao=${T_EXPORT}s"
