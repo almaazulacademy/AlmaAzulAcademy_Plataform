@@ -36,7 +36,9 @@ concurrency:
 
 jobs:
   backup:
-    if: vars.BACKUP_PRODUCAO_HABILITADO == 'true'
+    # Só a partir da main: no GitHub Free, repositório privado não tem proteção
+    # de branch nem environments; esta condição é a barreira equivalente.
+    if: vars.BACKUP_PRODUCAO_HABILITADO == 'true' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-24.04
     environment: backup-producao
     timeout-minutes: 30

@@ -119,7 +119,7 @@ test("prazos do lock por prefixo", () => {
 test("workflow de produção nasce desligado, sem agendamento ativo, e gera mensal no dia 1", () => {
   const wf = readFileSync(join(import.meta.dirname, "..", ".github", "workflows", "backup-producao.yml"), "utf8");
   assert.doesNotMatch(wf, /^\s*schedule:/m, "sem agendamento ativo");
-  assert.match(wf, /vars\.BACKUP_PRODUCAO_HABILITADO == 'true'/);
+  assert.match(wf, /vars\.BACKUP_PRODUCAO_HABILITADO == 'true' && github\.ref == 'refs\/heads\/main'/);
   assert.match(wf, /environment: backup-producao/);
   assert.match(wf, /cancel-in-progress: false/);
   assert.match(wf, /timeout-minutes:/);
