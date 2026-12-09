@@ -1,4 +1,3 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ChevronLeft, ChevronRight, Info } from "lucide-react";
 
@@ -65,6 +64,14 @@ function Notices({ notices }: { notices: HistoryFilterNotice[] }) {
  * vai para a área dele, sem login vai para /login), depois a flag — desligada,
  * a rota não existe, nem para quem digita o endereço. A RPC confere o ator de
  * novo no banco. O ator é sempre o da sessão do servidor.
+ *
+ * Navegação dentro do histórico (aplicar, limpar, paginar) é sempre de
+ * documento, com a URL canônica — `<a href>` comum, não `next/link`. No
+ * roteador do Next 15.5, uma resposta grande que chega depois de ~150 ms (o
+ * caso desta lista com a latência real do banco) deixa a segunda navegação
+ * seguida na mesma rota suspensa para sempre: URL, lista e formulário presos
+ * na página anterior. Cada URL é uma página completa, e voltar/avançar mostram
+ * exatamente o que ela descreve.
  */
 export default async function AdminHistoryPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
   const context = await requireAdmin();
@@ -101,7 +108,10 @@ export default async function AdminHistoryPage({ searchParams }: { searchParams:
   });
   const baseId = bases.find((base) => base.slug === filters.base)?.id ?? null;
   const hasFilters = historyHasFilters(filters);
-  const filterForm = <HistoryFilters filters={filters} bases={bases} experiences={experiences} instructors={instructors} currentMonth={historyCurrentMonth(now)} />;
+  const filterForm = <HistoryFilters
+    // Cada URL (filtros e página) monta o formulário do zero com os valores dela.
+    key={historyHref(filters, { page: filters.page })}
+    filters={filters} bases={bases} experiences={experiences} instructors={instructors} currentMonth={historyCurrentMonth(now)} />;
 
   // Adaptador estreito: a página só chama a RPC de leitura do histórico.
   const rpc: HistoryRpc = (name, args) => (client.rpc as unknown as HistoryRpc)(name, args);
@@ -152,14 +162,14 @@ export default async function AdminHistoryPage({ searchParams }: { searchParams:
               ? "Ajuste ou limpe os filtros. Para ver tudo, escolha \"Todo o histórico\" no período."
               : "Escolha \"Todo o histórico\" no período para ver turmas mais antigas."}
             action={hasFilters
-              ? <Link href={SESSION_HISTORY_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}>Limpar filtros</Link>
-              : <Link href={historyHref(filters, { period: "ALL" })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ver todo o histórico</Link>}
+              ? <a href={SESSION_HISTORY_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}>Limpar filtros</a>
+              : <a href={historyHref(filters, { period: "ALL" })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ver todo o histórico</a>}
           />
         ) : beyondLast ? (
           <AdminEmptyState
             title="Esta página não tem turmas"
             description="O recorte tem menos páginas do que o endereço pediu."
-            action={<Link href={historyHref(filters, { page: 1 })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ir para a primeira página</Link>}
+            action={<a href={historyHref(filters, { page: 1 })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ir para a primeira página</a>}
           />
         ) : (
           <HistoryList rows={page.rows} />
@@ -169,11 +179,11 @@ export default async function AdminHistoryPage({ searchParams }: { searchParams:
       {pages > 1 ? (
         <nav className="mt-6 flex items-center justify-between gap-3" aria-label="Paginação do histórico">
           {filters.page > 1
-            ? <Link href={historyHref(filters, { page: Math.min(filters.page - 1, pages) })} className={buttonVariants({ variant: "outline", size: "sm" })} rel="prev"><ChevronLeft className="size-4" aria-hidden /> Anterior</Link>
+            ? <a href={historyHref(filters, { page: Math.min(filters.page - 1, pages) })} className={buttonVariants({ variant: "outline", size: "sm" })} rel="prev"><ChevronLeft className="size-4" aria-hidden /> Anterior</a>
             : <span />}
           <p className="text-sm text-ink/50">Página {Math.min(filters.page, pages).toLocaleString("pt-BR")} de {pages.toLocaleString("pt-BR")} · {filters.pageSize} por página</p>
           {filters.page < pages && last < page.total
-            ? <Link href={historyHref(filters, { page: filters.page + 1 })} className={buttonVariants({ variant: "outline", size: "sm" })} rel="next">Próxima <ChevronRight className="size-4" aria-hidden /></Link>
+            ? <a href={historyHref(filters, { page: filters.page + 1 })} className={buttonVariants({ variant: "outline", size: "sm" })} rel="next">Próxima <ChevronRight className="size-4" aria-hidden /></a>
             : <span />}
         </nav>
       ) : null}
