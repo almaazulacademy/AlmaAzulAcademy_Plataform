@@ -156,6 +156,7 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   const keyFile = join(dir, "chave-privada.txt");
   execFileSync("age-keygen", ["-o", keyFile], { stdio: "ignore" });
   const recipient = readFileSync(keyFile, "utf8").match(/public key: (age1\w+)/)![1];
+  assert.match(recipient, /^age1pq1/, "chave fictícia pós-quântica, como a real (age 1.3+)");
   const dest = `file://${join(dir, "destino")}`;
   const base = { SOURCE_DB_URL: source.url, AGE_RECIPIENT: recipient, BACKUP_DEST: dest, RUN_ID: "teste" };
   const objects = () => (existsSync(join(dir, "destino")) ? (readdirSync(join(dir, "destino"), { recursive: true }) as string[]).filter((f) => /\.(age|json|partial)$/.test(f)).sort() : []);
