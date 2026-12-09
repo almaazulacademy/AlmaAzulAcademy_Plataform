@@ -1,5 +1,42 @@
 # Changelog
 
+## Histórico de Experiências — detalhamento e gestão (F3)
+
+- **Sem migration e sem mudança em funções SQL**: usa só as RPCs da F1.
+- Nova página `/admin/historico/[sessionId]`, de leitura para ADMIN e OPERATOR:
+  - números da turma;
+  - participantes com nome do titular, **telefone completo** (botões de copiar
+    no formato internacional e de WhatsApp com a saudação da Alma Azul) e
+    presença `4/4`, `2/4`, `0/4` ou "Sem registro";
+  - instrutores ativos e removidos;
+  - fotografias da validação com divergências e marca de retroativa;
+  - observações;
+  - linha do tempo.
+- O botão de voltar à listagem preserva os filtros, sem permitir
+  redirecionamento externo.
+- Só ADMIN pode escrever:
+  - **edição rápida de instrutores** na listagem (popover no desktop, folha no
+    celular, vários instrutores, papel opcional, remoção lógica com motivo,
+    desativados preservados e marcados);
+  - **validação da situação**, com prévia, avisos, confirmação, nova
+    confirmação se os dados mudarem e revisão com motivo;
+  - **observações** de até 2000 caracteres.
+- Conflitos de revisão mostram o estado atual e nunca sobrescrevem sem aviso.
+- Atrás de `SESSION_HISTORY_DETAIL_ENABLED` e `SESSION_HISTORY_WRITE_ENABLED`,
+  desligadas e dependentes de `SESSION_HISTORY_ADMIN_ENABLED`. Sem elas, há 404
+  e nenhum botão novo aparece.
+- Proposta de backup (lógico × Supabase Pro) documentada; nada foi configurado.
+  Detalhes em [docs/session-history.md](docs/session-history.md#detalhamento-e-gestão-f3).
+
+## Histórico de Experiências — filtros sincronizados e navegação (F2, PR #95)
+
+- **Sem migration.** Os filtros da listagem passam a refletir sempre a URL.
+- A navegação dentro do histórico passou a ser por documento, para não travar ao
+  trocar de filtro ou de página na mesma rota.
+- Mergeado em 09/12/2026 (`92e83da`); homologação 15/15. Com isso a **F2 está
+  encerrada**, com a listagem ligada só em Production desde 08/12/2026 (#94 =
+  `792b141`).
+
 ## Histórico de Experiências — painel de listagem (F2)
 
 - **Sem migration.** Nova página `/admin/historico` ("Histórico de Experiências", em Operação, depois de Lista de Presença), só leitura, para ADMIN e OPERATOR: filtros na URL (período — últimos 30 dias, mês, personalizado ou todo o histórico —, encerradas/todas, base, experiência, instrutor, situação, sem instrutor), indicadores do recorte inteiro com denominadores explícitos ("—" em vez de 0% sem base), paginação no banco e as 7 situações distintas. Dados só por `admin_session_history_list`; ator sempre da sessão do servidor.

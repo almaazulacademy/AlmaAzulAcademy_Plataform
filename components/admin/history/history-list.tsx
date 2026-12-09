@@ -1,4 +1,5 @@
-import { AlertTriangle, Clock3, MapPin, UserRound, UsersRound } from "lucide-react";
+import type { ReactNode } from "react";
+import { AlertTriangle, ChevronRight, Clock3, MapPin, UserRound, UsersRound } from "lucide-react";
 
 import { HISTORY_SITUATION_LABELS, NOT_HELD_REASON_LABELS, formatHistoryDuration, type HistoryRow, type HistorySituation } from "@/lib/admin/session-history";
 import { formatSessionDate, formatSessionTime } from "@/lib/sessions/date-time";
@@ -34,11 +35,16 @@ function Count({ label, value, muted = false }: { label: string; value: number; 
 }
 
 /**
- * Uma turma por cartão, mais recente primeiro (a ordem vem do banco). Só
- * leitura: sem botões nem links nesta fase. Nenhum dado de cliente aparece —
- * só contagens.
+ * Uma turma por cartão, mais recente primeiro (a ordem vem do banco). Nenhum
+ * dado de cliente aparece — só contagens. Na F3, com as flags, cada cartão
+ * ganha o editor rápido de instrutores (`instructorActions`) e o link para o
+ * detalhe (`detailHref`, navegação por documento como o resto do histórico).
  */
-export function HistoryList({ rows }: { rows: HistoryRow[] }) {
+export function HistoryList({ rows, instructorActions, detailHref }: {
+  rows: HistoryRow[];
+  instructorActions?: (row: HistoryRow) => ReactNode;
+  detailHref?: (row: HistoryRow) => string;
+}) {
   return (
     <ol className="space-y-4" aria-label="Turmas do histórico">
       {rows.map((row) => {
@@ -54,7 +60,9 @@ export function HistoryList({ rows }: { rows: HistoryRow[] }) {
                     {" · "}
                     <span className="font-medium text-ink/75">{formatSessionTime(row.startsAt)}–{formatSessionTime(row.endsAt)}</span>
                   </p>
-                  <h2 id={`historico-${row.sessionId}`} className="mt-1 text-lg font-semibold text-ink">{row.experienceTitle}</h2>
+                  <h2 id={`historico-${row.sessionId}`} className="mt-1 text-lg font-semibold text-ink">
+                    {detailHref ? <a href={detailHref(row)} className="hover:text-lake hover:underline">{row.experienceTitle}</a> : row.experienceTitle}
+                  </h2>
                   <p className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-1 text-sm text-ink/55">
                     <span className="inline-flex items-center gap-1.5"><MapPin className="size-4 text-lake" aria-hidden />{row.baseName ?? "Sem base"}</span>
                     <span className="inline-flex items-center gap-1.5"><Clock3 className="size-4 text-lake" aria-hidden />{formatHistoryDuration(row.durationMinutes)}</span>
@@ -100,6 +108,12 @@ export function HistoryList({ rows }: { rows: HistoryRow[] }) {
                     ))}
                   </ul>
                 )}
+                {instructorActions ? instructorActions(row) : null}
+                {detailHref ? (
+                  <a href={detailHref(row)} className="ml-auto inline-flex items-center gap-1 text-xs font-semibold text-lake hover:underline" aria-label={`Ver detalhes — ${row.experienceTitle}`}>
+                    Ver detalhes<ChevronRight className="size-3.5" aria-hidden />
+                  </a>
+                ) : null}
               </div>
             </article>
           </li>

@@ -1,10 +1,13 @@
-# Histórico de Experiências — fundação de banco (F1) e painel (F2)
+# Histórico de Experiências — fundação de banco (F1), painel (F2) e detalhamento (F3)
 
 Estado: **F1 aplicada em produção em 08/12/2026** (ver
 [Implantação da F1](#implantação-da-f1-08122026)). **F2** (listagem em
-`/admin/historico`) escrita, atrás de `SESSION_HISTORY_ADMIN_ENABLED`
-**desligada** — ver [Painel (F2)](#painel-f2). Nenhuma escrita de histórico é
-feita por tela, rota ou automação.
+`/admin/historico`) em produção e **ligada só em Production** desde 08/12/2026
+(#94 = `792b141`); correção de filtros e navegação no PR #95 (`92e83da`,
+homologação 15/15 em 09/12/2026) — F2 **encerrada**. **F3** (detalhe, edição de
+instrutores, validação e observações) escrita em PR draft, atrás de
+`SESSION_HISTORY_DETAIL_ENABLED` e `SESSION_HISTORY_WRITE_ENABLED`, **ambas
+desligadas** — ver [Detalhamento e gestão (F3)](#detalhamento-e-gestão-f3).
 
 Migration: `supabase/migrations/202612110001_session_history_foundation.sql`.
 
@@ -674,6 +677,243 @@ de opções em paralelo — todas só leitura: `listAdminBases` é um `select` e
 `admin_users`. Nenhuma consulta por linha. Paginação no banco
 (`limit`/`offset`). Sem cache compartilhado (`force-dynamic`). Nenhum índice
 novo. Medição com volume sintético em `tests/session-history-admin.test.ts`.
+
+## Detalhamento e gestão (F3)
+
+**Sem migration e sem mudança em funções SQL.** A F3 usa só os contratos da F1:
+`admin_session_history_detail`, `admin_session_history_eligible_instructors`,
+`admin_session_instructors_set`, `admin_session_outcome_record` e
+`admin_session_notes_update`. As RPCs de lote não têm tela nem rota.
+
+### Flags
+
+| Flag | Liga | Depende de |
+| --- | --- | --- |
+| `SESSION_HISTORY_ADMIN_ENABLED` | listagem (F2) | — |
+| `SESSION_HISTORY_DETAIL_ENABLED` | página de detalhe e as escritas feitas nela | a flag da listagem |
+| `SESSION_HISTORY_WRITE_ENABLED` | qualquer escrita (edição rápida na listagem; no detalhe, junto com a anterior) | a flag da listagem |
+
+Todas são de servidor e só valem com o valor exato `true`. Sem a flag da
+listagem, as duas novas não têm efeito. Desligadas, a página de detalhe e as
+rotas respondem **404**, e a listagem não mostra o link "Ver detalhes" nem o
+botão de editar instrutores. Para desligar, basta apagar a variável e publicar
+de novo: nada fica gravado.
+
+### Permissões
+
+| Papel | Leitura (detalhe, contatos, copiar, WhatsApp) | Escrita |
+| --- | --- | --- |
+| ADMIN | sim | sim |
+| OPERATOR | sim | não (403; os botões nem aparecem) |
+| INSTRUCTOR | não (vai para a área do instrutor) | não |
+| Sem sessão ou conta desativada | não (401 / login) | não |
+
+O ator vem **sempre** da sessão do servidor (`authorizeAdminApi` /
+`requireAdmin`). Corpos com `actorId`, `p_actor_id` ou qualquer chave
+desconhecida são recusados com 400. As escritas exigem a mesma origem (`Origin`
+igual ao host), a mesma proteção das outras rotas do painel.
+
+### Rotas
+
+| Método e rota | Flags | Papel |
+| --- | --- | --- |
+| `GET /admin/historico/[sessionId]` | listagem + detalhe | ADMIN, OPERATOR |
+| `GET /api/admin/session-history/eligible-instructors` | listagem + escrita | ADMIN |
+| `GET /api/admin/session-history/[id]/state` | listagem + escrita | ADMIN (só revisões e instrutores, sem dados pessoais) |
+| `PUT /api/admin/session-history/[id]/instructors` | listagem + escrita | ADMIN |
+| `POST /api/admin/session-history/[id]/outcome` | listagem + detalhe + escrita | ADMIN |
+| `PUT /api/admin/session-history/[id]/notes` | listagem + detalhe + escrita | ADMIN |
+
+Não existe endpoint público de contatos. Os telefones só aparecem na página de
+detalhe, que é renderizada no servidor para quem passou pelo `requireAdmin`.
+Todas as respostas são `no-store`.
+
+### Instrutores na listagem
+
+- Popover no desktop e folha inferior no celular, com marcação de vários
+  instrutores, busca (a partir de 7 opções) e papel opcional ("Responsável" ou
+  "Apoio").
+- A lista vem de `admin_session_history_eligible_instructors`, carregada uma
+  vez por página.
+- **Remover exige motivo**, de 3 a 500 caracteres. A remoção é lógica: a F1
+  guarda quem saiu, quando, por quem e por quê.
+- Instrutor desativado continua vinculado e aparece marcado como
+  "desativado". Ele pode ser mantido, mas não pode ser incluído de novo.
+- Depois de salvar, a linha e os indicadores do recorte se atualizam no lugar,
+  sem nova consulta e sem trocar de página. Os filtros e a página continuam os
+  mesmos. Se a turma deixa de pertencer ao recorte (por exemplo, quando o filtro
+  "sem instrutor" está ligado), ela sai da lista com o aviso "saiu do recorte".
+  A navegação por documento do PR #95 continua valendo.
+- **Conflito de revisão** acontece quando outra pessoa salvou antes. A tela
+  mostra quem está vinculado agora e mantém a escolha de quem estava editando
+  para revisar. Nada é sobrescrito sem aviso.
+
+### Página de detalhe
+
+- Mostra:
+  - os números atuais;
+  - os participantes: nome completo do titular, telefone completo, pessoas,
+    acompanhantes sem cadastro individual e presença no formato `4/4`, `2/4`,
+    `0/4` ou "Sem registro";
+  - os instrutores, ativos e removidos (removidos com o motivo);
+  - a situação, com as fotografias;
+  - as observações;
+  - a linha do tempo.
+- "Voltar ao histórico" volta à listagem com os mesmos filtros. O endereço de
+  volta (`?voltar=`) só aceita `/admin/historico?...` com caracteres seguros e
+  até 1000 caracteres. Qualquer outro valor vira `/admin/historico`, então não
+  há como redirecionar para fora do painel.
+
+### Contatos
+
+- O telefone é normalizado para exibição e cópia no formato internacional
+  (`+5561999990000`), sem duplicar o código do país.
+- Número brasileiro: DDD válido, celular com 9 dígitos começando por 9 ou fixo
+  com 8 dígitos começando de 2 a 5.
+- Número estrangeiro só é reconhecido com `+` ou `00` explícito. Um número sem
+  prefixo que não forma um brasileiro válido **não** ganha `+55`: aparece como
+  "telefone inválido — sem link".
+- Sem telefone, a tela mostra "Telefone não informado".
+- O botão do WhatsApp abre
+  `https://wa.me/<dígitos>?text=Olá%2C%20tudo%20bem%3F%20Aqui%20é%20da%20Alma%20Azul%20Academy!%20🌊`
+  (a mensagem vai codificada) em nova aba, com `noopener noreferrer`.
+- Nada é enviado automaticamente, nada é exportado e não há integração com a
+  API do WhatsApp.
+
+### Validação da situação
+
+1. Antes do fim da turma, o botão não aparece e a RPC também recusa a
+   validação.
+2. A pessoa escolhe "Realizada" ou "Não realizada"; para "Não realizada", também
+   escolhe o motivo da lista da F1.
+3. Uma **prévia** mostra os números que serão fotografados, avisos (turma sem
+   reservas marcada como realizada, ausência de presença registrada, validação
+   retroativa etc.) e exige a confirmação "Confirmo a situação e os números
+   acima".
+4. A gravação usa a impressão digital lida na prévia.
+   - Se os dados mudaram nesse meio tempo (`SESSION_DATA_CHANGED`, por exemplo
+     um check-in feito agora), nada é gravado: a tela mostra os novos números
+     ("era X") e pede uma nova confirmação.
+   - Se outra pessoa validou antes (`SESSION_OUTCOME_CHANGED`), a tela mostra a
+     situação atual.
+5. **Revisar** uma validação exige motivo. Toda versão continua guardada; nenhuma
+   fotografia é apagada.
+
+Cada fotografia mostra a versão, se é a vigente ou foi substituída, quem validou
+e quando. Também aparecem:
+
+- o selo **retroativa**, quando a validação foi feita depois do dia da
+  experiência; os números são os do momento da validação;
+- a comparação "na validação × atual", com "mudou" em destaque;
+- "Capacidade original: não comprovada" quando não há registro de criação.
+
+### Observações
+
+- Texto interno com até 2000 caracteres, contador e uma orientação: não
+  registrar dados sensíveis de clientes.
+- Para limpar, basta salvar o texto vazio.
+- Em caso de conflito, a pessoa escolhe entre "Usar o texto atual" e "Manter o
+  meu e salvar".
+
+### Linha do tempo
+
+- Vem das últimas 100 entradas de auditoria que a RPC devolve. A tela avisa
+  quando o limite é atingido.
+- Mudanças de instrutores feitas no mesmo instante e pela mesma pessoa formam
+  **uma** operação; o banco grava uma linha por instrutor.
+- A tela não inventa ordem. Operações com o mesmo horário aparecem marcadas
+  como simultâneas. A sequência só é mostrada quando o próprio dado a traz
+  (revisão das observações ou versão da fotografia).
+
+### Limitações (contratos da F1)
+
+- A lista de elegíveis traz toda a equipe ativa com acesso ao painel, ADMIN e
+  OPERATOR incluídos, e não só quem tem papel INSTRUCTOR. É o contrato da F1 e
+  não foi alterado.
+- As mudanças de instrutores não guardam revisão por evento. Por isso o
+  agrupamento usa o instante da transação e a pessoa que fez a mudança.
+- A auditoria devolvida tem no máximo 100 entradas.
+
+Nenhuma dessas limitações exige mudança no banco para a F3.
+
+### Testes
+
+- `tests/session-history-f3.test.ts` (32 testes) cobre:
+  - flags e papéis, inclusive tentativa de se passar por outro ator;
+  - instrutores (remoção com motivo, desativados, conflito);
+  - contatos e normalização;
+  - validação (prévia, `SESSION_DATA_CHANGED`, revisão);
+  - observações, linha do tempo, retorno seguro e indicadores locais.
+- Os testes rodam contra as RPCs reais em PGlite.
+- `tests/session-history-f3-concurrency.test.ts` roda só no CI, em Postgres
+  real (`TEST_DATABASE_URL`):
+  - dois administradores salvando instrutores ao mesmo tempo dão um 200 e um 409
+    com o estado atual;
+  - duas validações simultâneas geram uma única fotografia;
+  - uma validação durante um check-in em aberto espera e devolve
+    `SESSION_DATA_CHANGED`, sem fotografia;
+  - observações concorrentes.
+
+### Homologação isolada
+
+A homologação foi feita em um build de produção local (`next build` e
+`next start`):
+
+- banco PGlite em memória com **todas** as migrations e dados fictícios
+  (pessoas "Exemplo", telefones inventados, domínio `exemplo.test`);
+- autenticação substituída por um cookie fictício;
+- tudo isso só no `.claude/` local, ignorado pelo git. Nada do ambiente de teste
+  entrou no commit, e nada conversou com o Supabase.
+
+São 14 cenários, mais 3 capturas extras, sem erro de console. O telefone copiado
+é o internacional (`+55…`).
+
+### Publicação (precisa de autorização)
+
+Não há migration. Para publicar:
+
+1. Mergear o PR.
+2. Ligar, só em Production, `SESSION_HISTORY_DETAIL_ENABLED=true`. Isso libera
+   só a leitura.
+3. Depois de conferir, ligar `SESSION_HISTORY_WRITE_ENABLED=true`.
+
+Rollback: apagar as flags e publicar de novo. As gravações já feitas continuam
+no banco.
+
+### Proposta de backup (não aplicada)
+
+As escritas da F3 são dados operacionais novos (vínculos, validações,
+observações) que não existem em nenhum outro lugar. Hoje o projeto está no plano
+**Free** do Supabase, que **não** tem backup gerenciado acessível.
+
+| | A — backup lógico próprio | B — Supabase Pro |
+| --- | --- | --- |
+| Como | `pg_dump` diário (GitHub Actions agendado) com a connection string em secret, arquivo cifrado com `age`/GPG antes de sair do runner, guardado em bucket privado (por exemplo Cloudflare R2 ou Backblaze B2) | Backups diários gerenciados pelo Supabase |
+| Custo | ~US$ 0–1/mês (armazenamento de poucos MB) | US$ 25/mês por organização; PITR é add-on pago à parte (valor maior, exige compute acima do mínimo) |
+| Retenção | definida por nós (ex.: 30 diários + 12 mensais) | 7 dias no Pro; PITR com janela contratada |
+| Criptografia | cifrado no runner; chave privada só fora do GitHub | em repouso pelo provedor |
+| Granularidade | até 24 h de perda | 24 h (diário) ou segundos (PITR) |
+| Risco | depende de manter o workflow; a senha do banco vira secret do GitHub | depende de um único provedor; restauração pelo painel |
+
+**Recomendação:** começar pela **A** antes de ligar a escrita. O custo é quase
+zero, a retenção é longa e a cópia fica fora do provedor. Se o volume
+operacional crescer, considerar a **B** depois. As duas não se excluem.
+
+Qualquer opção só vale com **teste de restauração**: restaurar mensalmente o
+último arquivo em um Postgres descartável (local ou CI), rodar o postcheck da F1
+e conferir as contagens das quatro tabelas do histórico, registrando data e
+resultado.
+
+Procedimento proposto para a A, que precisa de autorização:
+
+1. criar o bucket e a chave `age`;
+2. guardar a connection string e a chave pública como secrets;
+3. criar o workflow com `pg_dump --format=custom` e `age -r`;
+4. fazer a primeira restauração de teste.
+
+Nada disso foi configurado: nenhum upgrade, nenhuma exportação de dado real e
+nenhum serviço novo. Os preços devem ser conferidos na página oficial no dia da
+decisão.
 
 ## Rollback
 

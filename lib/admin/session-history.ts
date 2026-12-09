@@ -28,6 +28,29 @@ export function isSessionHistoryAdminEnabled(env: Record<string, string | undefi
 
 export const SESSION_HISTORY_PATH = "/admin/historico";
 
+/**
+ * F3 — detalhamento da turma (`/admin/historico/[sessionId]`). Independente da
+ * escrita; exige a flag principal. Padrão desligada.
+ */
+export function isSessionHistoryDetailEnabled(env: Record<string, string | undefined> = process.env) {
+  return isSessionHistoryAdminEnabled(env) && (env.SESSION_HISTORY_DETAIL_ENABLED ?? "").trim().toLowerCase() === "true";
+}
+
+/**
+ * F3 — escritas do histórico (instrutores, situação, observações). Exige a
+ * flag principal. A edição rápida de instrutores na listagem depende só desta;
+ * as escritas da página de detalhe exigem também `isSessionHistoryDetailEnabled`.
+ * Padrão desligada.
+ */
+export function isSessionHistoryWriteEnabled(env: Record<string, string | undefined> = process.env) {
+  return isSessionHistoryAdminEnabled(env) && (env.SESSION_HISTORY_WRITE_ENABLED ?? "").trim().toLowerCase() === "true";
+}
+
+/** Só ADMIN escreve no histórico; o banco confere de novo (`is_active_owner_admin`). */
+export function canWriteSessionHistory(role: string) {
+  return role === "ADMIN";
+}
+
 // --- Situação -------------------------------------------------------------------
 
 /** Os estados que o banco devolve em `situation` (F1). Nada é classificado aqui. */
@@ -452,6 +475,8 @@ export type HistoryRow = {
   };
   instructors: HistoryInstructor[];
   hasNotes: boolean;
+  /** Revisão dos instrutores (controle otimista da F3); null se o banco não a mandou. */
+  instructorsRevision: number | null;
 };
 
 export type HistoryKpis = {
@@ -535,6 +560,12 @@ function situationOf(value: unknown, where: string): HistorySituation {
   return value as HistorySituation;
 }
 
+function revisionOf(value: unknown, where: string): number | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const instructors = (value as Json).instructors;
+  return instructors === undefined || instructors === null ? null : count(instructors, `${where}.instructors`);
+}
+
 function parseInstructor(value: unknown, where: string): HistoryInstructor {
   const row = record(value, where);
   const role = row.role === null || row.role === undefined ? null : row.role;
@@ -586,6 +617,7 @@ function parseRow(value: unknown, index: number): HistoryRow {
     },
     instructors: row.instructors.map((item, i) => parseInstructor(item, `${where}.instructors[${i}]`)),
     hasNotes: bool(row.hasNotes, `${where}.hasNotes`),
+    instructorsRevision: revisionOf(row.revisions, `${where}.revisions`),
   };
   // Invariante da F1: confirmados = presentes + ausências + sem informação.
   const l = parsed.live;
