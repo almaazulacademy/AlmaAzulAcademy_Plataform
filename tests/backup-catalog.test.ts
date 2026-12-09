@@ -23,6 +23,8 @@ test("o catálogo da aplicação real não está vazio em nenhuma categoria esse
   assert.ok(base.rls.every((r) => / rls=(true|false) force=(true|false)$/.test(r)));
   assert.ok(base.privilegios_funcoes.some((p) => / anon execute=false$/.test(p)), "anon sem execute em RPCs protegidas");
   assert.ok(base.privilegios_funcoes.some((p) => / service_role execute=true$/.test(p)));
+  assert.ok(base.dependencias_externas.some((d) => /^(column \w+ of )?table auth\.users <- /.test(d)), "FKs para auth.users entram nas dependências externas");
+  assert.ok(base.schemas.some((s) => /^public dono=\S+ anon usage=true create=false$/.test(s)), "anon usa public sem criar");
   assert.deepEqual(catalogDiff(base, base), {}, "um catálogo é igual a ele mesmo");
 });
 
@@ -40,6 +42,12 @@ const cases: [string, string, string[]][] = [
   ["sequência avançada", "create sequence public.seq_teste; select nextval('public.seq_teste')", ["sequencias", "privilegios_tabelas", "acl_bruta", "donos"]],
   ["índice a mais", "create index teste_idx on public.reservations (quantity)", ["indices"]],
   ["valor de enum a mais", "alter type public.reservation_status add value 'TESTE_ENUM'", ["tipos"]],
+  ["privilégio com GRANT OPTION", "grant select on public.session_instructors to authenticated with grant option", ["privilegios_grant_option"]],
+  ["execute com GRANT OPTION", "grant execute on function public.admin_session_history_detail(uuid, uuid) to service_role with grant option", ["privilegios_grant_option"]],
+  ["privilégio padrão para objetos futuros", "alter default privileges in schema public grant select on tables to anon", ["privilegios_padrao"]],
+  ["CREATE no schema public para anon", "grant create on schema public to anon", ["schemas", "privilegios_schema"]],
+  ["sequência usada pela primeira vez", "create sequence public.seq_nova; select nextval('public.seq_nova')", ["sequencias"]],
+  ["FK nova para auth.users", "alter table public.bases add column criado_por uuid references auth.users(id)", ["dependencias_externas", "restricoes", "colunas"]],
   ["dono trocado", "alter table public.bases owner to service_role", ["donos", "privilegios_tabelas", "acl_bruta"]],
 ];
 

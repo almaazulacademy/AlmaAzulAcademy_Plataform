@@ -23,6 +23,9 @@ on:
         default: extraordinario
   # schedule:
   #   - cron: "17 7 * * *"   # 04:17 BRT, fora do horário das experiências
+  #   No dia 1 o mesmo agendamento grava com rótulo "mensal" (prefixo mensal/,
+  #   lock de 400 dias): a cópia mensal é um objeto próprio, não "a primeira
+  #   diária do mês".
 
 permissions:
   contents: read
@@ -50,6 +53,17 @@ jobs:
           sudo apt-get install -y -qq postgresql-client-17 > /dev/null
           echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
 
+      - name: Rótulo
+        id: rotulo
+        env:
+          INPUT: ${{ github.event.inputs.rotulo }}
+        run: |
+          if [ -n "$INPUT" ]; then r="$INPUT"
+          elif [ "$(date -u +%d)" = "01" ]; then r=mensal
+          else r=diario; fi
+          case "$r" in diario|mensal|extraordinario) ;; *) echo "rótulo inválido" >&2; exit 2 ;; esac
+          echo "valor=$r" >> "$GITHUB_OUTPUT"
+
       - name: Backup
         env:
           SOURCE_DB_URL: ${{ secrets.SUPABASE_BACKUP_DB_URL }}
@@ -59,6 +73,17 @@ jobs:
           AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_S3_ACCESS_KEY_ID }}
           AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_S3_SECRET_ACCESS_KEY }}
           AWS_DEFAULT_REGION: auto
-          BACKUP_LABEL: ${{ github.event.inputs.rotulo || 'diario' }}
+          BACKUP_LABEL: ${{ steps.rotulo.outputs.valor }}
           RUN_ID: ${{ github.run_id }}
         run: bash scripts/backup/backup.sh
+
+      # Monitoramento por "sinal de vida": só uma execução completa avisa o
+      # monitor externo. Se o agendamento parar, falhar ou ficar incompleto, o
+      # sinal não chega e o monitor alerta pelo atraso (ver docs/backup.md §6).
+      - name: Sinal de vida
+        if: success()
+        env:
+          HEARTBEAT_URL: ${{ secrets.BACKUP_HEARTBEAT_URL }}
+        run: |
+          [ -n "$HEARTBEAT_URL" ] || { echo "sem monitor configurado"; exit 0; }
+          curl -fsS -m 10 --retry 3 -o /dev/null "$HEARTBEAT_URL" || echo "monitor indisponível"

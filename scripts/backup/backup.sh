@@ -93,10 +93,21 @@ STEP="exportacao"
 T0=$(date +%s)
 pg_dump --format=custom --compress=9 --no-password --snapshot="$SNAPSHOT" \
   --schema=public --file "$WORK/public.dump" "$SOURCE_DB_URL" 2> "$WORK/err.pg_dump_public"
+# Ganchos de teste (só com destino file://, nunca no workflow): pausa entre os
+# dois dumps para o teste gravar na origem, ou derruba a sessão exportadora.
+if [ "${BACKUP_DEST#file://}" != "$BACKUP_DEST" ]; then
+  if [ -n "${BACKUP_TEST_PAUSE:-}" ]; then
+    : > "${BACKUP_TEST_PAUSE}.pronto"
+    for _ in $(seq 1 600); do [ -e "${BACKUP_TEST_PAUSE}.continuar" ] && break; sleep 0.1; done
+  fi
+  if [ "${BACKUP_TEST_FAULT:-}" = "encerrar_snapshot" ]; then kill "$SNAP_PID" 2>/dev/null || true; wait "$SNAP_PID" 2>/dev/null || true; fi
+fi
 AUX_ARGS=()
 for t in $AUX_TABLES; do AUX_ARGS+=(--table="$t"); done
 pg_dump --format=custom --compress=9 --no-password --snapshot="$SNAPSHOT" \
   --data-only "${AUX_ARGS[@]}" --file "$WORK/auxiliar.dump" "$SOURCE_DB_URL" 2> "$WORK/err.pg_dump_auxiliar"
+# A sessão exportadora precisa ter sobrevivido aos dois dumps.
+kill -0 "$SNAP_PID" 2>/dev/null || { echo "a sessão do snapshot terminou antes dos dumps" >&2; false; }
 echo "commit;" >&7
 exec 7>&-
 wait "$SNAP_PID" 2>/dev/null || true

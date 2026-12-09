@@ -13,7 +13,7 @@
  */
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { existsSync, mkdtempSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -169,7 +169,8 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   assert.match(manifestName, /^diario\/alma-azul-diario-\d{8}T\d{6}Z-teste\.manifest\.json$/, "o manifesto fica no prefixo protegido pelo bucket lock");
   assert.match(manifest.objeto, /^diario\/alma-azul-diario-.*\.dump\.age$/, "o objeto cifrado também");
   assert.deepEqual(objects(), [manifest.objeto, manifestName].sort(), "só os dois objetos, sem sobra de envio parcial");
-  assert.ok(manifest.indice.tabelas_com_dados >= 40, "todas as tabelas de public + auth/storage com dados no índice");
+  const nTables = (await src.query(`select count(*)::int as n from pg_tables where schemaname = 'public'`)).rows[0].n;
+  assert.equal(manifest.indice.tabelas_com_dados, nTables + 5, "toda tabela de public + as 5 de auth/storage/migrations no índice");
   for (const out of [backup.stdout, backup.stderr]) {
     assert.doesNotMatch(out, /Cliente Fictício|exemplo\.test|postgres:\/\/|AGE-SECRET-KEY/, "nada de dado pessoal, conexão ou chave na saída");
   }
@@ -205,11 +206,11 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
     assert.ok(catTarget[name].length > 0, `categoria ${name} não pode estar vazia no restaurado`);
   }
   t.diagnostic(`catalogo: ${Object.entries(catTarget).map(([k, v]) => `${k}=${v.length}`).join(" ")}`);
-  const orphans = await authOrphans(target.client);
-  assert.ok(orphans.fks >= 5, "as FKs para auth.users voltaram");
+  const [orphans, orphansSource] = [await authOrphans(target.client), await authOrphans(src)];
+  assert.ok(orphansSource.fks > 0, "a origem tem FKs para auth.users");
+  assert.equal(orphans.fks, orphansSource.fks, "todas as FKs para auth.users voltaram");
   assert.equal(orphans.orphans, 0, "nenhuma referência a usuário inexistente");
-  const ext = await target.client.query(`select count(*)::int as n from pg_proc p where p.pronamespace = 'public'::regnamespace and p.prosrc like '%extensions.%'`);
-  assert.ok(ext.rows[0].n >= 0);
+  assert.ok(catTarget.dependencias_externas.some((d) => /^(column \w+ of )?table auth\.users <- /.test(d)), "a dependência de public para auth.users está no catálogo comparado");
 
   // 3. Fluxo administrativo no banco restaurado: a RPC da F1 lê e escreve.
   const admin = "00000000-0000-4000-8000-0000000000a1";
@@ -241,12 +242,14 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
     ["dump pequeno demais", { ...base, MIN_DUMP_BYTES: "999999999" }, /pequeno demais/],
     ["chave pública inválida", { ...base, AGE_RECIPIENT: "age1invalida" }, /etapa=criptografia/],
     ["objeto corrompido no envio", { ...base, BACKUP_TEST_FAULT: "corromper_envio" }, /não confere/],
+    ["sessão do snapshot encerrada antes do 2º dump", { ...base, BACKUP_TEST_FAULT: "encerrar_snapshot" }, /etapa=exportacao[\s\S]*categoria=snapshot_invalido/],
   ];
   for (const [label, env, expected] of failures) {
     const run = sh("backup.sh", env);
     assert.notEqual(run.status, 0, `${label}: precisa falhar`);
     assert.match(run.stderr, expected, label);
     assert.match(run.stderr, /BACKUP_FALHOU|inválid|precisa/, label);
+    assert.doesNotMatch(run.stderr, /FATAL|ERROR:|pg_dump:|pg_restore:|psql:|age:|postgres:\/\//, `${label}: só mensagens do script, nada do texto das ferramentas`);
     assert.deepEqual(objects(), before, `${label}: nada novo fica no destino`);
   }
 
@@ -260,6 +263,39 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   execFileSync("cp", ["-R", join(dir, "destino"), join(dir, "incompleto")]);
   writeFileSync(join(dir, "incompleto", manifestName), JSON.stringify({ ...manifest, status: "falhou" }));
   // Destinos "novos" para as recusas que passam da conferência do destino.
+  // 6. Consistência do snapshot: grava e confirma na origem ENTRE os dois dumps
+  // (public já exportado, auth/storage ainda não). O backup precisa sair com
+  // o estado do início — o segundo dump não pode enxergar o que foi confirmado.
+  const pause = join(dir, "pausa");
+  const destSnap = `file://${join(dir, "destino-snapshot")}`;
+  const usersBefore = (await src.query(`select count(*)::int as n from auth.users`)).rows[0].n;
+  const storageBefore = (await src.query(`select count(*)::int as n from storage.objects`)).rows[0].n;
+  const child = spawn("bash", [join(SCRIPTS, "backup.sh")], {
+    env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...base, BACKUP_DEST: destSnap, RUN_ID: "snap", BACKUP_TEST_PAUSE: pause } as unknown as NodeJS.ProcessEnv,
+  });
+  let childErr = "";
+  child.stderr.on("data", (d) => (childErr += d));
+  const exited = new Promise<number>((resolve) => child.on("close", (code) => resolve(code ?? -1)));
+  for (let i = 0; i < 600 && !existsSync(`${pause}.pronto`); i += 1) await new Promise((r) => setTimeout(r, 100));
+  assert.ok(existsSync(`${pause}.pronto`), `o backup chegou ao intervalo entre os dumps: ${childErr}`);
+  await src.query(`insert into auth.users (id, email) values ('00000000-0000-4000-8000-00000000c0c0', 'concorrente@exemplo.test')`);
+  await src.query(`delete from storage.objects`);
+  assert.equal((await src.query(`select count(*)::int as n from auth.users`)).rows[0].n, usersBefore + 1, "a gravação concorrente foi confirmada");
+  writeFileSync(`${pause}.continuar`, "");
+  assert.equal(await exited, 0, childErr);
+  const snapManifestFile = (readdirSync(join(dir, "destino-snapshot"), { recursive: true }) as string[]).find((f) => f.endsWith(".manifest.json"))!;
+  const snapManifest = JSON.parse(readFileSync(join(dir, "destino-snapshot", snapManifestFile), "utf8"));
+  assert.equal(snapManifest.snapshot_compartilhado, true);
+  const snapTarget = await emptyDatabase(SERVER!);
+  cleanup.push(() => snapTarget.drop());
+  const snapRestore = sh("restore.sh", { BACKUP_DEST: destSnap, BACKUP_NAME: snapManifest.nome, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: snapTarget.url, RESTORE_TARGET_CODE: snapTarget.code });
+  assert.equal(snapRestore.status, 0, snapRestore.stderr);
+  assert.equal((await snapTarget.client.query(`select count(*)::int as n from auth.users`)).rows[0].n, usersBefore, "o 2º dump não vê o usuário confirmado depois do snapshot");
+  assert.equal((await snapTarget.client.query(`select count(*)::int as n from storage.objects`)).rows[0].n, storageBefore, "nem a exclusão confirmada depois");
+  assert.equal((await authOrphans(snapTarget.client)).orphans, 0, "os dois dumps formam um estado coerente");
+  t.diagnostic(`snapshot: usuarios_origem_agora=${usersBefore + 1} usuarios_no_backup=${usersBefore} storage_origem_agora=0 storage_no_backup=${storageBefore}`);
+  await src.query(`delete from auth.users where id = '00000000-0000-4000-8000-00000000c0c0'`);
+
   const fresh = await emptyDatabase(SERVER!);
   cleanup.push(() => fresh.drop());
   // Um banco com cara de produção: a aplicação instalada, com usuários — e até com a marca.

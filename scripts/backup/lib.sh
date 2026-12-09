@@ -30,13 +30,37 @@ mask() {
     -e '/^(DETAIL|CONTEXT|COPY|LINE [0-9]+|HINT):?/d'
 }
 
-# Mostra, mascarada e limitada, a saída de erro das ferramentas guardada em $1/err.*
+# Relata erros das ferramentas SEM reproduzir o texto delas. Máscara por
+# expressão regular não é garantia, então o log só recebe mensagens escritas
+# aqui: o nome da etapa e uma categoria de um vocabulário fechado. O texto
+# original fica só no diretório temporário (umask 077), apagado na saída.
+# BACKUP_DEBUG_LOCAL=1 mostra o texto mascarado, e só com destino file://
+# (máquina local, dados fictícios); nunca no workflow de produção.
+error_category() {
+  local f="$1"
+  if grep -qiE 'password authentication|no pg_hba|authentication failed' "$f"; then echo "autenticacao_recusada"
+  elif grep -qiE 'could not connect|connection refused|could not translate host|timeout expired|server closed the connection|Network is unreachable' "$f"; then echo "conexao_indisponivel"
+  elif grep -qiE 'permission denied|must be owner|must be superuser' "$f"; then echo "permissao_negada"
+  elif grep -qiE 'invalid snapshot|snapshot .* does not exist|could not import' "$f"; then echo "snapshot_invalido"
+  elif grep -qiE 'server version|aborting because of server version mismatch' "$f"; then echo "versao_incompativel"
+  elif grep -qiE 'does not exist' "$f"; then echo "objeto_inexistente"
+  elif grep -qiE 'already exists|duplicate key' "$f"; then echo "conflito_no_destino"
+  elif grep -qiE 'violates|constraint' "$f"; then echo "restricao_violada"
+  elif grep -qiE 'no identity matched|incorrect identity|header|decrypt' "$f"; then echo "decifragem_falhou"
+  elif grep -qiE 'recipient|parse' "$f"; then echo "chave_publica_invalida"
+  elif grep -qiE 'PreconditionFailed|412' "$f"; then echo "objeto_ja_existe"
+  elif grep -qiE 'AccessDenied|403|InvalidAccessKeyId|SignatureDoesNotMatch' "$f"; then echo "armazenamento_negou_acesso"
+  elif grep -qiE 'No space left' "$f"; then echo "sem_espaco"
+  else echo "outro"; fi
+}
 show_masked_errors() {
   local f
   for f in "$1"/err.*; do
     [ -s "$f" ] || continue
-    echo "--- ${f##*/err.} (mascarado) ---" >&2
-    head -n 20 "$f" | mask >&2
+    echo "erro_ferramenta etapa=${f##*/err.} categoria=$(error_category "$f") linhas=$(wc -l < "$f" | tr -d ' ')" >&2
+    if [ "${BACKUP_DEBUG_LOCAL:-}" = "1" ] && [ "${BACKUP_DEST#file://}" != "${BACKUP_DEST:-}" ]; then
+      head -n 20 "$f" | mask >&2
+    fi
   done
 }
 

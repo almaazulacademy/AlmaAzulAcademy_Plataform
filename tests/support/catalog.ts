@@ -79,7 +79,7 @@ export const CATALOG_SQL: Record<string, string> = {
       from pg_constraint where connamespace = 'public'::regnamespace`,
   sequencias: `
     select sequencename || ' ' || data_type || ' start=' || start_value || ' inc=' || increment_by || ' min=' || min_value
-        || ' max=' || max_value || ' ciclo=' || cycle || ' ultimo=' || coalesce(last_value::text, 'nunca') as item
+        || ' max=' || max_value || ' ciclo=' || cycle || ' usada=' || (last_value is not null) || ' ultimo=' || coalesce(last_value::text, 'nunca') as item
       from pg_sequences where schemaname = 'public'`,
   indices: `select indexname || ' ' || indexdef as item from pg_indexes where schemaname = 'public'`,
   gatilhos: `
@@ -94,15 +94,55 @@ export const CATALOG_SQL: Record<string, string> = {
         || coalesce(' base=' || format_type(t.typbasetype, t.typtypmod), '') as item
       from pg_type t where t.typnamespace = 'public'::regnamespace and t.typtype in ('e','c','d') and (t.typtype <> 'c' or t.typrelid = 0 or exists (select 1 from pg_class c where c.oid = t.typrelid and c.relkind = 'c'))`,
   visoes: `select viewname || ' ' || md5(definition) as item from pg_views where schemaname = 'public'`,
-  // Dependências de objetos de public para fora de public (auth, extensions, cron...),
-  // descritas por nome: é o que precisa existir no projeto novo antes da restauração.
+  // Dependências de objetos de public (tabelas, colunas, restrições/FKs,
+  // padrões, funções, gatilhos, políticas, visões) para fora de public — o que
+  // precisa existir no projeto novo antes da restauração. Referências dentro do
+  // CORPO das funções não ficam em pg_depend; essas são cobertas pela
+  // definição completa comparada em `funcoes` e pelas RPCs executadas no teste.
   dependencias_externas: `
-    select distinct pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid) || ' <- ' || d.deptype::text as item
+    with dep as (
+      select d.*, coalesce(
+        (select c.relnamespace from pg_class c where d.classid = 'pg_class'::regclass and c.oid = d.objid),
+        (select k.connamespace from pg_constraint k where d.classid = 'pg_constraint'::regclass and k.oid = d.objid),
+        (select p.pronamespace from pg_proc p where d.classid = 'pg_proc'::regclass and p.oid = d.objid),
+        (select c.relnamespace from pg_attrdef a join pg_class c on c.oid = a.adrelid where d.classid = 'pg_attrdef'::regclass and a.oid = d.objid),
+        (select c.relnamespace from pg_trigger g join pg_class c on c.oid = g.tgrelid where d.classid = 'pg_trigger'::regclass and g.oid = d.objid),
+        (select c.relnamespace from pg_policy o join pg_class c on c.oid = o.polrelid where d.classid = 'pg_policy'::regclass and o.oid = d.objid),
+        (select c.relnamespace from pg_rewrite w join pg_class c on c.oid = w.ev_class where d.classid = 'pg_rewrite'::regclass and w.oid = d.objid)
+      ) as ns
       from pg_depend d
-      join pg_class c on d.classid = 'pg_class'::regclass and c.oid = d.objid and c.relnamespace = 'public'::regnamespace
-     where d.refclassid in ('pg_class'::regclass, 'pg_proc'::regclass, 'pg_type'::regclass, 'pg_namespace'::regclass)
-       and pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid) !~ '(^|[ .])(pg_catalog|public)\\.'
-       and pg_describe_object(d.refclassid, d.refobjid, d.refobjsubid) not in ('schema public')`,
+    )
+    select distinct pg_describe_object(refclassid, refobjid, refobjsubid) || ' <- ' || pg_describe_object(classid, objid, objsubid) || ' ' || deptype::text as item
+      from dep
+     where ns = 'public'::regnamespace
+       and refclassid in ('pg_class'::regclass, 'pg_proc'::regclass, 'pg_type'::regclass, 'pg_namespace'::regclass, 'pg_extension'::regclass)
+       and pg_describe_object(refclassid, refobjid, refobjsubid) !~ '(^|[ .])(pg_catalog|public)\\.'
+       and pg_describe_object(refclassid, refobjid, refobjsubid) !~ '^(schema (public|pg_catalog)|type (pg_catalog\\.)?[a-z0-9_ ]+(\\[\\])?)$'`,
+  // Privilégios que podem ser repassados (WITH GRANT OPTION), por papel.
+  privilegios_grant_option: `
+    select c.relname || ' ' || r.rolname || ' ' || priv || '_grant_option=' ||
+           case when c.relkind = 'S' then has_sequence_privilege(r.oid, c.oid, priv || ' WITH GRANT OPTION') else has_table_privilege(r.oid, c.oid, priv || ' WITH GRANT OPTION') end as item
+      from pg_class c cross join pg_roles r
+      cross join lateral unnest(case when c.relkind = 'S' then array['USAGE','SELECT','UPDATE'] else array['SELECT','INSERT','UPDATE','DELETE'] end) priv
+     where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p','v','m','S') and r.rolname !~ '^pg_' and not r.rolsuper
+       and pg_get_userbyid(c.relowner) <> r.rolname
+    union all
+    select p.oid::regprocedure::text || ' ' || r.rolname || ' execute_grant_option=' || has_function_privilege(r.oid, p.oid, 'EXECUTE WITH GRANT OPTION')
+      from pg_proc p cross join pg_roles r
+     where p.pronamespace = 'public'::regnamespace and r.rolname !~ '^pg_' and not r.rolsuper and pg_get_userbyid(p.proowner) <> r.rolname`,
+  // Privilégios padrão para objetos FUTUROS (ALTER DEFAULT PRIVILEGES), em
+  // public ou globais do dono, com os itens da ACL ordenados.
+  privilegios_padrao: `
+    select pg_get_userbyid(d.defaclrole) || ' ' || coalesce(d.defaclnamespace::regnamespace::text, '*') || ' ' || d.defaclobjtype::text || ' '
+        || (select string_agg(a::text, ',' order by a::text) from unnest(d.defaclacl) a) as item
+      from pg_default_acl d
+     where d.defaclnamespace in (0, 'public'::regnamespace)`,
+  // Donos e permissões efetivas de todos os schemas que a aplicação usa.
+  schemas: `
+    select n.nspname || ' dono=' || pg_get_userbyid(n.nspowner) || ' ' || r.rolname
+        || ' usage=' || has_schema_privilege(r.oid, n.oid, 'USAGE') || ' create=' || has_schema_privilege(r.oid, n.oid, 'CREATE') as item
+      from pg_namespace n cross join pg_roles r
+     where n.nspname in ('public', 'auth', 'storage', 'extensions', 'supabase_migrations') and r.rolname !~ '^pg_'`,
 };
 
 export type Catalog = Record<string, string[]>;
