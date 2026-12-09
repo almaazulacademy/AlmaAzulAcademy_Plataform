@@ -26,7 +26,7 @@ const recovery = (b: { name: string; sha256: string }, days = 5, over: Record<st
   testedAt: new Date(now.getTime() - days * DAY).toISOString(),
   result: "ok",
   scriptsVersion: "954464f",
-  checks: { dados: "ok", estrutura: "ok", permissoes: "ok", funcionamento: "ok" },
+  checks: { dados_contagens: "ok", dados_conteudo: "ok", estrutura: "ok", permissoes: "ok", integridade: "ok", funcional: "ok" },
   ...over,
 });
 const good = [recovery(daily[5])];
@@ -62,8 +62,13 @@ const blocked: [string, unknown[] | undefined, typeof history?][] = [
   ["última restauração falhou", [recovery(daily[5], 3, { result: "falhou" })]],
   ["resultado desconhecido", [recovery(daily[5], 3, { result: "desconhecido" })]],
   ["sem resultado", [recovery(daily[5], 3, { result: undefined })]],
-  ["conferência estrutural falhou", [recovery(daily[5], 3, { checks: { dados: "ok", estrutura: "falhou", permissoes: "ok", funcionamento: "ok" } })]],
-  ["conferência de permissões ausente", [recovery(daily[5], 3, { checks: { dados: "ok", estrutura: "ok", funcionamento: "ok" } })]],
+  ["conferência estrutural falhou", [recovery(daily[5], 3, { checks: { dados_contagens: "ok", dados_conteudo: "ok", estrutura: "falhou", permissoes: "ok", integridade: "ok", funcional: "ok" } })]],
+  ["conferência de permissões ausente", [recovery(daily[5], 3, { checks: { dados_contagens: "ok", dados_conteudo: "ok", estrutura: "ok", integridade: "ok", funcional: "ok" } })]],
+  ["só contagens conferidas, conteúdo não", [recovery(daily[5], 3, { checks: { dados_contagens: "ok", dados_conteudo: "nao_verificado", estrutura: "ok", permissoes: "ok", integridade: "ok", funcional: "ok" } })]],
+  ["recuperação só estrutural (funcional não verificado)", [recovery(daily[5], 3, { checks: { dados_contagens: "ok", dados_conteudo: "ok", estrutura: "ok", permissoes: "ok", integridade: "ok", funcional: "nao_verificado" } })]],
+  ["formato antigo de conferências", [recovery(daily[5], 3, { checks: { dados: "ok", estrutura: "ok", permissoes: "ok", funcionamento: "ok" } })]],
+  ["última tentativa interrompida antes das conferências", [recovery(daily[20], 10), recovery(daily[5], 1, { result: "interrompida", stage: "restauracao" })]],
+  ["última tentativa recusada", [recovery(daily[20], 10), recovery(daily[5], 1, { result: "recusada", stage: "destino" })]],
   ["sem versão dos scripts", [recovery(daily[5], 3, { scriptsVersion: "" })]],
   ["SHA-256 não confere", [recovery(daily[5], 3, { sha256: "f".repeat(64) })]],
   ["backup recuperado não existe", [recovery({ name: "alma-azul-diario-x", sha256: "a".repeat(64) }, 3)]],
@@ -82,6 +87,13 @@ for (const [label, recoveries, list] of blocked) {
     assert.notEqual(plan.reason, "ok");
   });
 }
+
+test("restauração seletiva não libera nem bloqueia", () => {
+  const plan = planRetention(history, { now, recoveries: [...good, recovery(daily[2], 1, { result: "seletiva", scope: "selecao" })] });
+  assert.equal(plan.reason, "ok");
+  const only = planRetention(history, { now, recoveries: [recovery(daily[2], 1, { result: "seletiva", scope: "selecao" })] });
+  assert.deepEqual(only.delete, []);
+});
 
 test("o único backup ok nunca é apagado, mesmo com retenção zero", () => {
   const only = entry("diario", 0);

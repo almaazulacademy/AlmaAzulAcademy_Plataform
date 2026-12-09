@@ -94,7 +94,7 @@ SNAPSHOT="$(head -n1 "$WORK/snap.out" 2>/dev/null || true)"
 STEP="catalogo"
 { echo "begin isolation level repeatable read read only;"; echo "set transaction snapshot '${SNAPSHOT}';"; cat "$HERE/catalog.sql"; echo "commit;"; } \
   | psql "$SOURCE_DB_URL" -X -q -At -F '|' -v ON_ERROR_STOP=1 > "$WORK/catalog.out" 2> "$WORK/err.catalogo"
-[ "$(grep -cE '^[a-z]+\|[0-9a-f]{32}\|[0-9]+$' "$WORK/catalog.out")" = "11" ] || { echo "impressão digital estrutural incompleta" >&2; false; }
+[ "$(grep -cE '^[a-z]+\|[0-9a-f]{32}\|[0-9]+$' "$WORK/catalog.out")" = "12" ] || { echo "impressão digital estrutural incompleta" >&2; false; }
 CATALOG_JSON=$(awk -F'|' 'BEGIN{printf "{"} {printf "%s\"%s\": \"%s|%s\"", (NR>1?", ":""), $1, $2, $3} END{printf "}"}' "$WORK/catalog.out")
 
 # 2. Exportação.

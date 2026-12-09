@@ -5,7 +5,9 @@ export type RecoveryRecord = {
   testedAt: string;
   result: "ok" | "falhou" | string;
   scriptsVersion: string;
-  checks: Partial<Record<"dados" | "estrutura" | "permissoes" | "funcionamento", string>>;
+  checks: Partial<Record<"dados_contagens" | "dados_conteudo" | "estrutura" | "permissoes" | "integridade" | "funcional", string>>;
+  scope?: string;
+  stage?: string;
 };
 export const LOCK_DAYS: Record<"diario" | "mensal" | "extraordinario", number>;
 export function recoveryProblem(record: unknown, backups: BackupEntry[], now: Date, maxRecoveryAgeDays: number): string | null;

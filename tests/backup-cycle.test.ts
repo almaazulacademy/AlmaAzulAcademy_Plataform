@@ -187,8 +187,8 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   assert.match(restore.stdout, /restricoes_nao_validadas=0/);
   // Conferência contra o manifesto (a mesma do teste mensal manual) e o
   // registro de recuperação que a retenção exige.
-  assert.equal(Object.keys(manifest.catalogo).length, 11, "o manifesto traz a impressão digital do snapshot");
-  assert.match(restore.stdout, /conferencia_manifesto: dados=ok estrutura=ok permissoes=ok funcionamento=ok divergentes=nenhuma/);
+  assert.equal(Object.keys(manifest.catalogo).length, 12, "o manifesto traz a impressão digital do snapshot");
+  assert.match(restore.stdout, /conferencia: dados_contagens=ok dados_conteudo=ok estrutura=ok permissoes=ok integridade=ok funcional=ok divergentes=nenhuma/);
   const record = JSON.parse(restore.stdout.match(/registro_recuperacao=(\{.*\})/)![1]);
   assert.equal(record.result, "ok");
   assert.equal(record.sha256, manifest.sha256);
@@ -317,9 +317,37 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   const divRun = sh("restore.sh", { BACKUP_DEST: divergent, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: divTarget.url, RESTORE_TARGET_CODE: divTarget.code });
   assert.equal(divRun.status, 8, divRun.stderr);
   assert.match(divRun.stdout, /permissoes=falhou/);
+  assert.match(divRun.stdout, /dados_conteudo=ok/, "só a categoria adulterada falha");
   const divRecord = JSON.parse(divRun.stdout.match(/registro_recuperacao=(\{.*\})/)![1]);
   assert.equal(divRecord.result, "falhou");
   assert.deepEqual(planRetention([{ name, label: "diario", status: "ok", finishedAt: manifest.fim, sha256: manifest.sha256 }], { now: new Date(Date.parse(manifest.fim) + 60_000), recoveries: [divRecord] }).delete, []);
+
+  // 8. Interrupção no meio da restauração (destino sem auth.identities): sai
+  // com erro, registra "interrompida" com a etapa, e a retenção bloqueia.
+  const broken = await emptyDatabase(SERVER!);
+  cleanup.push(() => broken.drop());
+  await broken.client.query(`drop table auth.identities`);
+  const recFile = join(dir, "recuperacoes.jsonl");
+  const brokenRun = sh("restore.sh", { BACKUP_DEST: dest, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: broken.url, RESTORE_TARGET_CODE: broken.code, RECOVERY_RECORD_FILE: recFile });
+  assert.notEqual(brokenRun.status, 0);
+  const brokenRecord = JSON.parse(readFileSync(recFile, "utf8").trim().split("\n").pop()!);
+  assert.equal(brokenRecord.result, "interrompida");
+  assert.equal(brokenRecord.stage, "restauracao");
+  assert.equal(brokenRecord.checks.funcional, "nao_verificado");
+  assert.deepEqual(planRetention([{ name, label: "diario", status: "ok", finishedAt: manifest.fim, sha256: manifest.sha256 }], { now: new Date(Date.parse(manifest.fim) + 60_000), recoveries: [record, brokenRecord] }).delete, []);
+  assert.equal((await broken.client.query(`select count(*)::int as n from pg_tables where schemaname = 'public'`)).rows[0].n, 0, "transação única: nada ficou pela metade");
+
+  // 9. Manifesto sem a impressão digital completa: recusado antes de restaurar.
+  const noCatalog = `file://${join(dir, "sem-catalogo")}`;
+  execFileSync("cp", ["-R", join(dir, "destino"), join(dir, "sem-catalogo")]);
+  const partialCatalog = { ...manifest.catalogo };
+  delete partialCatalog.conteudo;
+  writeFileSync(join(dir, "sem-catalogo", manifestName), JSON.stringify({ ...manifest, catalogo: partialCatalog }));
+  const noCatTarget = await emptyDatabase(SERVER!);
+  cleanup.push(() => noCatTarget.drop());
+  const noCatRun = sh("restore.sh", { BACKUP_DEST: noCatalog, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: noCatTarget.url, RESTORE_TARGET_CODE: noCatTarget.code });
+  assert.equal(noCatRun.status, 4, noCatRun.stderr);
+  assert.match(noCatRun.stderr, /impressão digital completa/);
 
   const fresh = await emptyDatabase(SERVER!);
   cleanup.push(() => fresh.drop());
@@ -341,6 +369,7 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
     const run = sh("restore.sh", { BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, ...env });
     assert.equal(run.status, code, `${label}: ${run.stderr}`);
     assert.doesNotMatch(run.stderr, /Cliente Fictício|exemplo\.test|postgres:\/\//, `${label}: erro mascarado`);
+    assert.match(run.stdout, /registro_recuperacao=\{.*"result":"recusada"/, `${label}: a recusa também gera registro`);
   }
   assert.equal((await fresh.client.query(`select count(*)::int as n from pg_tables where schemaname = 'public'`)).rows[0].n, 0, "nenhuma recusa escreveu no destino");
   assert.equal((await src.query(`select count(*)::int as n from public.reservations`)).rows[0].n, 3000, "o banco 'de produção' ficou intacto");

@@ -14,14 +14,16 @@ import { fullDatabase } from "./support/full-database.ts";
 const SQL = readFileSync(join(import.meta.dirname, "..", "scripts", "backup", "catalog.sql"), "utf8");
 type Db = Awaited<ReturnType<typeof fullDatabase>>;
 async function fingerprint(db: Db) {
-  const { rows } = await db.query<{ c: string; "?column?": string }>(SQL);
-  return Object.fromEntries(rows.map((r) => [r.c, Object.values(r)[1] as string]));
+  // O arquivo tem os SET de sessão antes da consulta: o último resultado é a consulta.
+  const results = await db.exec(SQL);
+  const rows = results[results.length - 1].rows as Record<string, unknown>[];
+  return Object.fromEntries(rows.map((r) => [String(r.c), String(Object.values(r)[1])]));
 }
 
-test("11 categorias, cada uma md5|quantidade, sem texto de cliente", async () => {
+test("12 categorias, cada uma md5|quantidade, sem texto de cliente", async () => {
   const db = await fullDatabase();
   const fp = await fingerprint(db);
-  assert.deepEqual(Object.keys(fp).sort(), ["colunas", "funcoes", "gatilhos", "indices", "linhas", "politicas", "privilegios", "restricoes", "rls", "sequencias", "tipos"]);
+  assert.deepEqual(Object.keys(fp).sort(), ["colunas", "conteudo", "funcoes", "gatilhos", "indices", "linhas", "politicas", "privilegios", "restricoes", "rls", "sequencias", "tipos"]);
   for (const [c, v] of Object.entries(fp)) assert.match(v, /^[0-9a-f]{32}\|\d+$/, c);
   assert.ok(Number(fp.funcoes.split("|")[1]) > 100 && Number(fp.privilegios.split("|")[1]) > 1000);
   assert.deepEqual(await fingerprint(db), fp, "determinística");
@@ -46,3 +48,14 @@ for (const [label, sql, cat] of cases) {
     assert.notEqual(after[cat], before[cat], `${cat} precisava mudar`);
   });
 }
+
+test("acusa: valor alterado sem mudar contagens (só o conteúdo muda)", async () => {
+  const db = await fullDatabase();
+  await db.exec(`insert into auth.users (id, email) values ('00000000-0000-4000-8000-00000000f001', 'a@exemplo.test')`);
+  const before = await fingerprint(db);
+  await db.exec(`update auth.users set email = 'b@exemplo.test' where id = '00000000-0000-4000-8000-00000000f001'`);
+  const after = await fingerprint(db);
+  assert.notEqual(after.conteudo, before.conteudo);
+  assert.equal(after.linhas, before.linhas, "as contagens sozinhas não perceberiam");
+  assert.doesNotMatch(JSON.stringify(after), /exemplo\.test/, "nenhum valor sai na impressão digital");
+});

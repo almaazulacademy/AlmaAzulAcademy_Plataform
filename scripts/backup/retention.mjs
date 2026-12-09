@@ -27,7 +27,7 @@
 
 const DAY = 24 * 60 * 60 * 1000;
 export const LOCK_DAYS = { diario: 35, mensal: 400, extraordinario: 90 };
-const CHECKS = ["dados", "estrutura", "permissoes", "funcionamento"];
+const CHECKS = ["dados_contagens", "dados_conteudo", "estrutura", "permissoes", "integridade", "funcional"];
 
 /** Valida um registro de recuperação; devolve o motivo do problema ou null. */
 export function recoveryProblem(record, backups, now, maxRecoveryAgeDays) {
@@ -69,8 +69,10 @@ export function planRetention(backups, options = {}) {
     return nothing(`backup mais recente com mais de ${maxBackupAgeHours} h: nada é apagado`);
   }
 
-  const recoveries = (options.recoveries ?? []).filter((r) => r && !Number.isNaN(Date.parse(r?.testedAt)));
-  if (recoveries.length !== (options.recoveries ?? []).length) return nothing("registro de recuperação ilegível: nada é apagado");
+  // Restauração seletiva não é teste de recuperação: não conta nem para liberar nem para bloquear.
+  const attempts = (options.recoveries ?? []).filter((r) => !(r && typeof r === "object" && r.scope === "selecao"));
+  const recoveries = attempts.filter((r) => r && !Number.isNaN(Date.parse(r?.testedAt)));
+  if (recoveries.length !== attempts.length) return nothing("registro de recuperação ilegível: nada é apagado");
   const last = [...recoveries].sort((a, b) => Date.parse(b.testedAt) - Date.parse(a.testedAt))[0];
   const problem = recoveryProblem(last, backups, now, maxRecoveryAgeDays);
   if (problem) return nothing(`${problem}: nada é apagado`);

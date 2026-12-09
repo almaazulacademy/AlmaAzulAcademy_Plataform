@@ -6,7 +6,18 @@
 -- equivalentes: privilégios são comparados pelo EFEITO (has_*_privilege), não
 -- pela ACL gravada; restrições pelo nome, tipo, tabela e validação (a definição
 -- textual pode trocar parênteses; o teste de CI prova essa equivalência).
--- Saída: uma linha "categoria|md5|quantidade" por categoria.
+-- Saída: uma linha "categoria|md5|quantidade" por categoria (12 categorias).
+--
+-- "conteudo" é a impressão digital do CONTEÚDO de todas as tabelas: md5 de
+-- cada tabela (linhas em texto, ordenadas) e, no manifesto, só UM md5 sobre a
+-- lista "tabela:md5" — nenhum valor, linha ou hash por tabela sai daqui.
+-- O texto das linhas depende de fuso, formato de data e de números: fixados
+-- abaixo para que origem (runner, UTC) e destino (Mac) produzam o mesmo texto.
+set timezone to 'UTC';
+set datestyle to 'ISO, YMD';
+set intervalstyle to 'postgres';
+set extra_float_digits to 1;
+set bytea_output to 'hex';
 with
 roles as (select oid, rolname from pg_roles where rolname in ('anon', 'authenticated', 'service_role', 'postgres')),
 funcoes as (
@@ -56,6 +67,13 @@ linhas as (
          (xpath('/row/c/text()', query_to_xml(format('select count(*) as c from %I.%I', schemaname, tablename), false, true, '')))[1]::text as i
     from pg_tables
    where schemaname = 'public'
+      or (schemaname, tablename) in (('auth', 'users'), ('auth', 'identities'), ('storage', 'buckets'), ('storage', 'objects'), ('supabase_migrations', 'schema_migrations'))),
+conteudo as (
+  select format('%I.%I', schemaname, tablename) || ':' ||
+         (xpath('/row/h/text()', query_to_xml(format(
+           'select md5(coalesce(string_agg(t::text, E''\n'' order by t::text), '''')) as h from %I.%I t', schemaname, tablename), false, true, '')))[1]::text as i
+    from pg_tables
+   where schemaname = 'public'
       or (schemaname, tablename) in (('auth', 'users'), ('auth', 'identities'), ('storage', 'buckets'), ('storage', 'objects'), ('supabase_migrations', 'schema_migrations')))
 select 'funcoes' as c, md5(coalesce(string_agg(i, E'\n' order by i), '')) || '|' || count(*) from funcoes
 union all select 'privilegios', md5(coalesce(string_agg(i, E'\n' order by i), '')) || '|' || count(*) from privilegios
@@ -67,4 +85,5 @@ union all select 'indices', md5(coalesce(string_agg(i, E'\n' order by i), '')) |
 union all select 'colunas', md5(coalesce(string_agg(i, E'\n' order by i), '')) || '|' || count(*) from colunas
 union all select 'sequencias', md5(coalesce(string_agg(i, E'\n' order by i), '')) || '|' || count(*) from sequencias
 union all select 'tipos', md5(coalesce(string_agg(i, E'\n' order by i), '')) || '|' || count(*) from tipos
+union all select 'conteudo', md5(coalesce(string_agg(i, E'\n' order by i), '')) || '|' || count(*) from conteudo
 union all select 'linhas', md5(coalesce(string_agg(i, E'\n' order by i), '')) || '|' || count(*) from linhas;

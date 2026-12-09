@@ -255,7 +255,9 @@ nada sai quando:
 - não há registro de recuperação, ou o mais recente é ilegível, sem resultado,
   com resultado desconhecido ou com data no futuro;
 - a última recuperação falhou ou qualquer conferência dela (dados, estrutura,
-  permissões, funcionamento) não deu `ok`;
+  permissões, integridade, funcional) não deu `ok` — inclusive `nao_verificado`;
+- a última tentativa de recuperação foi **recusada ou interrompida** antes das
+  conferências (o registro sai em qualquer saída do `restore.sh`);
 - o registro não tem a versão dos scripts, ou o SHA-256 não bate com o
   manifesto, ou o backup recuperado não existe mais;
 - a última recuperação tem mais de **40 dias** (teste atrasado);
@@ -269,7 +271,7 @@ desconhecido ou data ilegível: nunca é planejado para exclusão.
 O registro de recuperação é gerado pelo próprio `restore.sh`
 (`registro_recuperacao={…}`): nome do backup, SHA-256, data, resultado,
 versão dos scripts e o resultado das conferências de dados, estrutura,
-permissões e funcionamento contra a impressão digital do manifesto. Não é um
+permissões, integridade e funcional (seção 6.1). Não é um
 booleano digitado à mão.
 
 **Sem regra de ciclo de vida no bucket:** ela apagaria por idade mesmo com os
@@ -280,7 +282,7 @@ com um token que não está no GitHub.
 
 Manifesto (`formato: 3`, gravado por último): início, fim, execução, versões,
 tamanhos, SHA-256, contagens do índice, tempos e a **impressão digital do
-snapshot** (`catalogo`: 11 categorias `md5|quantidade` — funções, privilégios
+snapshot** (`catalogo`: 12 categorias `md5|quantidade` — conteúdo de todas as tabelas, funções, privilégios
 efetivos, RLS, políticas, restrições, gatilhos, índices, colunas, sequências,
 tipos e contagem de linhas por tabela). Nenhum dado pessoal nem segredo.
 
@@ -298,6 +300,26 @@ quando um agendamento simplesmente não roda):
 
 O monitor recebe só uma requisição sem conteúdo; não recebe dados. Ele é um
 serviço externo a contratar (gratuito) **na ativação**, com aprovação.
+
+### 6.1 O que o registro de recuperação afirma — e o que não afirma
+
+Cada conferência tem o nome exato do que verifica; todas precisam dar `ok`
+para o registro ser `ok`:
+
+| Conferência | O que verifica de fato |
+| --- | --- |
+| `dados_contagens` | Linhas por tabela iguais às do snapshot de origem |
+| `dados_conteudo` | md5 do **conteúdo** de todas as tabelas de `public` e das de auth/storage/migrations igual ao do snapshot. No manifesto vai **um único md5** sobre a lista `tabela:md5` — nenhum valor, linha ou hash por tabela. Fuso, formato de data e de números são fixados para o texto das linhas ser o mesmo na origem e no destino |
+| `estrutura` | Funções (definição, dono, security definer, search_path), RLS/FORCE, políticas, restrições e validação, gatilhos, índices, colunas, sequências, tipos |
+| `permissoes` | Privilégios efetivos de PUBLIC, `anon`, `authenticated`, `service_role` e `postgres` |
+| `integridade` | Nenhuma restrição sem validação; todo gatilho aponta para função existente |
+| `funcional` | `functional-check.sql`, numa transação **desfeita**: `anon` não lê reservas, equipe, auditoria nem pagamentos; a leitura administrativa da F1 (detalhe de uma turma real) funciona; a escrita administrativa da F1 grava e audita; toda sequência fornece valores |
+
+**Não afirma:** que a aplicação web (Next.js), os e-mails, os pagamentos, os
+crons ou o Auth do Supabase funcionam — isso só o ensaio num projeto Supabase
+descartável mostra (seção 7.3), e esse ensaio tem registro próprio. Uma
+restauração **seletiva** é registrada como `seletiva` e nunca conta como teste
+de recuperação. Manifesto sem as 12 categorias é recusado antes de restaurar.
 
 ## 7. Recuperação de desastre
 
@@ -374,7 +396,8 @@ configuração com permissão `600`. Nunca colados no chat.
    arquivo; o conteúdo da chave não aparece em nenhum log).
 5. Criar um banco **descartável local** (`initdb` em pasta temporária, porta
    local), com os papéis do Supabase e a marca de autorização, e restaurar.
-6. Conferir dados, estrutura, permissões e funcionamento contra a impressão
+6. Conferir contagens, conteúdo, estrutura, permissões, integridade e os fluxos
+   representativos (seção 6.1) contra a impressão
    digital do manifesto (automático no `restore.sh`).
 7. Guardar o registro de recuperação (só nome, SHA-256, data, resultado,
    versão e conferências) em `~/AlmaAzulBackup/recuperacoes.jsonl` e tocar o
