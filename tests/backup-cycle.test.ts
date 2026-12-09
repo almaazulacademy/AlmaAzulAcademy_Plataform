@@ -111,6 +111,16 @@ async function structure(client: pg.Client) {
   return rows[0];
 }
 
+/** Lista detalhada (só nomes e definições) para mostrar o que diverge. */
+async function structureDetail(client: Pick<pg.Client, "query">) {
+  const { rows } = await client.query(`
+    select 'acl ' || c.relkind || ' ' || c.relname || ' dono=' || r.rolname || ' rls=' || c.relrowsecurity || ' acl=' || coalesce(array_to_string(c.relacl, ','), '-') as item
+      from pg_class c join pg_roles r on r.oid = c.relowner where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','v','S','m','p')
+    union all
+    select 'con ' || conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) || ' valid=' || convalidated from pg_constraint where connamespace = 'public'::regnamespace`);
+  return new Set(rows.map((r: { item: string }) => r.item));
+}
+
 /** Toda referência de public para auth.users aponta para um usuário existente. */
 async function authOrphans(client: pg.Client) {
   const { rows } = await client.query(`select conrelid::regclass::text as t, a.attname as c from pg_constraint k
@@ -199,6 +209,10 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   assert.equal(restore.status, 0, restore.stderr);
   assert.match(restore.stdout, /restricoes_nao_validadas=0/);
   assert.deepEqual(await fingerprints(target.client), await fingerprints(src), "conteúdo idêntico, tabela a tabela");
+  const [detTarget, detSource] = [await structureDetail(target.client), await structureDetail(src)];
+  const onlySource = [...detSource].filter((x) => !detTarget.has(x));
+  const onlyTarget = [...detTarget].filter((x) => !detSource.has(x));
+  assert.deepEqual({ soNaOrigem: onlySource.slice(0, 15), soNoDestino: onlyTarget.slice(0, 15) }, { soNaOrigem: [], soNoDestino: [] }, "permissões, donos, RLS e restrições");
   assert.deepEqual(await structure(target.client), await structure(src), "funções, gatilhos, políticas, sequências, índices, colunas, tipos, donos, permissões e restrições idênticos");
   const orphans = await authOrphans(target.client);
   assert.ok(orphans.fks >= 5, "as FKs para auth.users voltaram");
