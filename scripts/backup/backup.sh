@@ -108,9 +108,9 @@ DUMP_BYTES=$(file_size "$WORK/public.dump")
 [ "$DUMP_BYTES" -ge "$MIN_DUMP_BYTES" ] || { echo "dump pequeno demais: ${DUMP_BYTES} bytes (mínimo ${MIN_DUMP_BYTES})" >&2; false; }
 MISSING=""
 for t in $REQUIRED_TABLES; do
-  cat "$WORK/toc.public" "$WORK/toc.auxiliar" | grep -Eq " TABLE DATA ${t%%.*} ${t#*.} " || MISSING="$MISSING $t"
+  toc_has_table "$t" "$WORK/toc.public" "$WORK/toc.auxiliar" || MISSING="$MISSING $t"
 done
-for t in $AUX_TABLES; do grep -Eq " TABLE DATA ${t%%.*} ${t#*.} " "$WORK/toc.auxiliar" || MISSING="$MISSING $t"; done
+for t in $AUX_TABLES; do toc_has_table "$t" "$WORK/toc.auxiliar" || MISSING="$MISSING $t"; done
 [ -z "$MISSING" ] || { echo "tabelas obrigatórias ausentes do dump:${MISSING}" >&2; false; }
 count() { grep -c "$1" "$WORK/toc.public" || true; }
 TABLES=$(count ' TABLE public ')

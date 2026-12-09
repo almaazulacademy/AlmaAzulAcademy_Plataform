@@ -1,5 +1,15 @@
 # Funções comuns de backup.sh e restore.sh. Carregado com ".", não executado.
 
+# Diz se o índice de um dump (pg_restore --list) tem os DADOS de schema.tabela.
+# Lê os arquivos diretamente: `cat … | grep -q` falha sob pipefail por SIGPIPE
+# quando o grep acha cedo e fecha a leitura (falso negativo, visto no CI).
+# Uso: toc_has_table public.reservations arquivo1 [arquivo2 …]
+toc_has_table() {
+  local t="$1"; shift
+  [[ "$t" =~ ^[a-z_][a-z0-9_]*\.[a-z_][a-z0-9_]*$ ]] || { echo "nome de tabela inválido: $t" >&2; return 2; }
+  grep -Fq -- " TABLE DATA ${t%%.*} ${t#*.} " "$@"
+}
+
 file_size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
 sha_of() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 

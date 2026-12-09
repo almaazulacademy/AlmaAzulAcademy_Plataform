@@ -22,6 +22,7 @@ import { after, test } from "node:test";
 
 import pg from "pg";
 
+import { catalog, catalogDiff } from "./support/catalog.ts";
 import { BOOTSTRAP, realDatabase, realDatabaseUrl, type RealDatabase } from "./support/real-database.ts";
 
 const SERVER = realDatabaseUrl();
@@ -90,35 +91,6 @@ export async function fingerprints(client: Pick<pg.Client, "query">) {
     out[t] = `${rows[0].n}:${rows[0].h}`;
   }
   return out;
-}
-
-/** Estrutura que precisa voltar igual: funções, gatilhos, políticas, permissões, restrições. */
-async function structure(client: pg.Client) {
-  const { rows } = await client.query(`select
-    (select md5(string_agg(p.oid::regprocedure::text || md5(p.prosrc) || p.prosecdef::text || coalesce(array_to_string(p.proacl, ','), ''), ',' order by p.oid::regprocedure::text)) from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public') as funcoes,
-    (select md5(string_agg(c.relname || ':' || t.tgname || ':' || pg_get_triggerdef(t.oid), ',' order by c.relname, t.tgname)) from pg_trigger t join pg_class c on c.oid = t.tgrelid join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and not t.tgisinternal) as gatilhos,
-    (select md5(coalesce(string_agg(tablename || ':' || policyname || ':' || cmd || ':' || coalesce(qual, '') || ':' || coalesce(with_check, ''), ',' order by tablename, policyname), '')) from pg_policies where schemaname = 'public') as politicas,
-    (select md5(string_agg(c.relname || ':' || c.relrowsecurity::text || ':' || coalesce(array_to_string(c.relacl, ','), ''), ',' order by c.relname)) from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = 'public' and c.relkind in ('r', 'v', 'S')) as tabelas_rls_grants,
-    (select md5(string_agg(conrelid::regclass::text || ':' || conname || ':' || pg_get_constraintdef(oid), ',' order by conrelid::regclass::text, conname)) from pg_constraint where connamespace = 'public'::regnamespace) as restricoes,
-    (select md5(string_agg(schemaname || '.' || sequencename || ':' || data_type || ':' || start_value || ':' || increment_by || ':' || coalesce(last_value::text, 'null'), ',' order by sequencename)) from pg_sequences where schemaname = 'public') as sequencias,
-    (select md5(string_agg(indexdef, ',' order by indexname)) from pg_indexes where schemaname = 'public') as indices,
-    (select md5(string_agg(table_name || '.' || column_name || ':' || data_type || ':' || coalesce(column_default, '') || ':' || is_nullable, ',' order by table_name, ordinal_position)) from information_schema.columns where table_schema = 'public') as colunas,
-    (select md5(string_agg(t.typname || ':' || coalesce((select string_agg(e.enumlabel, ',' order by e.enumsortorder) from pg_enum e where e.enumtypid = t.oid), ''), ',' order by t.typname)) from pg_type t where t.typnamespace = 'public'::regnamespace and t.typtype in ('e', 'c', 'd')) as tipos,
-    (select md5(string_agg(c.relname || ':' || r.rolname || ':' || coalesce(array_to_string(c.relacl, ','), ''), ',' order by c.relname)) from pg_class c join pg_roles r on r.oid = c.relowner where c.relnamespace = 'public'::regnamespace) as donos_e_grants,
-    (select md5(coalesce(array_to_string(nspacl, ','), '')) from pg_namespace where nspname = 'public') as grants_do_schema,
-    (select md5(string_agg(distinct dep.refobjid::regclass::text, ',')) from pg_depend dep join pg_class c on c.oid = dep.objid where c.relnamespace = 'public'::regnamespace and dep.refobjid::regclass::text like 'auth.%') as dependencias_auth,
-    (select count(*)::int from pg_proc p join pg_namespace n on n.oid = p.pronamespace where n.nspname = 'public') as n_funcoes`);
-  return rows[0];
-}
-
-/** Lista detalhada (só nomes e definições) para mostrar o que diverge. */
-async function structureDetail(client: Pick<pg.Client, "query">) {
-  const { rows } = await client.query(`
-    select 'acl ' || c.relkind || ' ' || c.relname || ' dono=' || r.rolname || ' rls=' || c.relrowsecurity || ' acl=' || coalesce(array_to_string(c.relacl, ','), '-') as item
-      from pg_class c join pg_roles r on r.oid = c.relowner where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','v','S','m','p')
-    union all
-    select 'con ' || conrelid::regclass::text || ' ' || conname || ' ' || pg_get_constraintdef(oid) || ' valid=' || convalidated from pg_constraint where connamespace = 'public'::regnamespace`);
-  return new Set(rows.map((r: { item: string }) => r.item));
 }
 
 /** Toda referência de public para auth.users aponta para um usuário existente. */
@@ -209,11 +181,17 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   assert.equal(restore.status, 0, restore.stderr);
   assert.match(restore.stdout, /restricoes_nao_validadas=0/);
   assert.deepEqual(await fingerprints(target.client), await fingerprints(src), "conteúdo idêntico, tabela a tabela");
-  const [detTarget, detSource] = [await structureDetail(target.client), await structureDetail(src)];
-  const onlySource = [...detSource].filter((x) => !detTarget.has(x));
-  const onlyTarget = [...detTarget].filter((x) => !detSource.has(x));
-  assert.deepEqual({ soNaOrigem: onlySource.slice(0, 15), soNoDestino: onlyTarget.slice(0, 15) }, { soNaOrigem: [], soNoDestino: [] }, "permissões, donos, RLS e restrições");
-  assert.deepEqual(await structure(target.client), await structure(src), "funções, gatilhos, políticas, sequências, índices, colunas, tipos, donos, permissões e restrições idênticos");
+  const [catSource, catTarget] = [await catalog(src), await catalog(target.client)];
+  const diff = catalogDiff(catSource, catTarget);
+  // A ACL bruta pode diferir só na representação (NULL vs. padrão explícito); o
+  // que decide são os privilégios efetivos, comparados papel a papel.
+  const { acl_bruta: aclRepresentacao, ...effective } = diff;
+  if (aclRepresentacao) t.diagnostic(`acl_bruta difere so na representacao: ${JSON.stringify(aclRepresentacao)}`);
+  assert.deepEqual(effective, {}, "funções (definição, security definer, search_path, dono), privilégios efetivos (PUBLIC, anon, authenticated, service_role…), RLS e FORCE, políticas e papéis, restrições e validação, sequências e valores, índices, gatilhos, colunas, tipos, visões e dependências externas idênticos");
+  for (const name of ["funcoes", "privilegios_funcoes", "privilegios_tabelas", "rls", "politicas", "restricoes", "sequencias", "indices", "gatilhos", "tipos"]) {
+    assert.ok(catTarget[name].length > 0, `categoria ${name} não pode estar vazia no restaurado`);
+  }
+  t.diagnostic(`catalogo: ${Object.entries(catTarget).map(([k, v]) => `${k}=${v.length}`).join(" ")}`);
   const orphans = await authOrphans(target.client);
   assert.ok(orphans.fks >= 5, "as FKs para auth.users voltaram");
   assert.equal(orphans.orphans, 0, "nenhuma referência a usuário inexistente");
