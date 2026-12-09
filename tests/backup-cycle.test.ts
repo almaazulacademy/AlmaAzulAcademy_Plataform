@@ -218,7 +218,7 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   const write = await target.client.query(`select public.admin_session_notes_update($1::uuid, '00000000-0000-4000-9000-000000000005'::uuid, 0, 'nota fictícia') as r`, [admin]).catch((e: Error) => ({ error: e }));
   assert.ok(!("error" in write), "escrita administrativa funciona no banco restaurado");
 
-  t.diagnostic(`tempos: exportação+cifra+envio+conferência ${backup.ms} ms · restauração completa ${restore.ms} ms · dump ${manifest.bytes_dump} B · cifrado ${manifest.bytes_cifrado} B`);
+  t.diagnostic(`tempos: exportação+cifra+envio+conferência ${backup.ms} ms · restauração completa ${restore.ms} ms · dump public ${manifest.bytes_dump_public} B · cifrado ${manifest.bytes_cifrado} B`);
 
   // 4. Restauração seletiva: dados apagados por engano voltam sem tocar no resto.
   await target.client.query(`delete from public.admin_audit_log`);
