@@ -1,0 +1,62 @@
+name: Backup de produção (DESLIGADO)
+
+# Backup lógico diário da plataforma — preparado, NÃO ativado.
+#
+# Para funcionar, são necessários, nesta ordem e com aprovação do Rudah:
+#   1. variável de repositório BACKUP_PRODUCAO_HABILITADO=true;
+#   2. ambiente "backup-producao" com aprovação obrigatória e os segredos
+#      SUPABASE_BACKUP_DB_URL, BACKUP_S3_ENDPOINT, BACKUP_S3_BUCKET_PREFIX,
+#      BACKUP_S3_ACCESS_KEY_ID, BACKUP_S3_SECRET_ACCESS_KEY e AGE_RECIPIENT
+#      (chave PÚBLICA; a privada nunca entra no GitHub);
+#   3. só então o agendamento abaixo pode ser descomentado.
+#
+# Recomendação: rodar este workflow num repositório PRIVADO dedicado, porque os
+# logs de Actions de um repositório público são públicos. O script não imprime
+# dados nem segredos, mas um repositório privado tira o risco por completo.
+
+on:
+  workflow_dispatch:
+    inputs:
+      rotulo:
+        description: "diario, mensal ou extraordinario"
+        required: true
+        default: extraordinario
+  # schedule:
+  #   - cron: "17 7 * * *"   # 04:17 BRT, fora do horário das experiências
+
+permissions:
+  contents: read
+
+concurrency:
+  group: backup-producao
+  cancel-in-progress: false
+
+jobs:
+  backup:
+    if: vars.BACKUP_PRODUCAO_HABILITADO == 'true'
+    runs-on: ubuntu-24.04
+    environment: backup-producao
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Instalar cliente PostgreSQL 17 e age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common age > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+          sudo apt-get install -y -qq postgresql-client-17 > /dev/null
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
+      - name: Backup
+        env:
+          SOURCE_DB_URL: ${{ secrets.SUPABASE_BACKUP_DB_URL }}
+          AGE_RECIPIENT: ${{ secrets.AGE_RECIPIENT }}
+          BACKUP_DEST: ${{ secrets.BACKUP_S3_BUCKET_PREFIX }}
+          S3_ENDPOINT_URL: ${{ secrets.BACKUP_S3_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.BACKUP_S3_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.BACKUP_S3_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          BACKUP_LABEL: ${{ github.event.inputs.rotulo || 'diario' }}
+          RUN_ID: ${{ github.run_id }}
+        run: bash scripts/backup/backup.sh
