@@ -313,7 +313,7 @@ para o registro ser `ok`:
 | `estrutura` | Funções (definição, dono, security definer, search_path), RLS/FORCE, políticas, restrições e validação, gatilhos, índices, colunas, sequências, tipos |
 | `permissoes` | Privilégios efetivos de PUBLIC, `anon`, `authenticated`, `service_role` e `postgres` |
 | `integridade` | Nenhuma restrição sem validação; todo gatilho aponta para função existente |
-| `funcional` | `functional-check.sql`, numa transação **desfeita**: `anon` não lê reservas, equipe, auditoria nem pagamentos; a leitura administrativa da F1 (detalhe de uma turma real) funciona; a escrita administrativa da F1 grava e audita; toda sequência fornece valores |
+| `funcional` | `functional-check.sql`, numa transação **desfeita**: `anon` não lê reservas, equipe, auditoria nem pagamentos; a leitura administrativa da F1 (detalhe de uma turma real) funciona; a escrita administrativa da F1 grava e audita. Nada disso permanece: sem `nextval`, que o rollback não desfaz |
 
 **Não afirma:** que a aplicação web (Next.js), os e-mails, os pagamentos, os
 crons ou o Auth do Supabase funcionam — isso só o ensaio num projeto Supabase

@@ -48,10 +48,9 @@ begin
   select count(*) into n from public.admin_audit_log;
   if n <= audit_before then raise exception 'FUNCIONAL_auditoria_nao_registrada'; end if;
 
-  -- 4. Sequências utilizáveis (nextval em cada uma).
-  for t in select format('%I.%I', schemaname, sequencename) from pg_sequences where schemaname = 'public' loop
-    execute format('select nextval(%L)', t) into n;
-  end loop;
+  -- Sem nextval: o avanço de sequência não é desfeito pelo rollback e deixaria
+  -- o banco restaurado diferente do backup. O uso de sequências pela aplicação
+  -- já é coberto pelos privilégios efetivos e pelo valor comparado.
 end
 $$;
 

@@ -175,7 +175,7 @@ trap - ERR
 #  - estrutura / permissoes: impressão digital estrutural e privilégios efetivos;
 #  - integridade: restrições validadas e gatilhos apontando para funções;
 #  - funcional: fluxos representativos (fronteira do anon, leitura e escrita
-#    administrativas da F1 com auditoria, sequências), numa transação desfeita.
+#    administrativas da F1 com auditoria), numa transação desfeita.
 # A seletiva nunca é "ok": é registrada como "seletiva".
 if [ "$SCOPE" = "completo" ]; then
   STEP="conferencia_manifesto"
