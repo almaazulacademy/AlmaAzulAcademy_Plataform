@@ -51,6 +51,9 @@ case "$AGE_RECIPIENT" in age1*) ;; *) echo "AGE_RECIPIENT precisa ser uma chave 
 STARTED_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 NAME="alma-azul-${LABEL}-${STAMP}-${RUN_ID}"
+# Cada rótulo no seu prefixo (diario/, mensal/, extraordinario/): é por
+# prefixo que o bucket lock do R2 fixa o prazo mínimo de retenção.
+KEY="${LABEL}/${NAME}"
 WORK="$(mktemp -d)"
 STEP="inicio"
 UPLOADED=""
@@ -70,7 +73,7 @@ trap on_error ERR
 
 # 0. Destino: nunca sobrescreve um backup existente.
 STEP="destino"
-for obj in "${NAME}.dump.age" "${NAME}.manifest.json"; do
+for obj in "${KEY}.dump.age" "${KEY}.manifest.json"; do
   if remote_exists "$obj"; then echo "já existe um objeto com este nome no destino" >&2; false; fi
 done
 
@@ -138,14 +141,14 @@ AGE_VERSION=$(age --version 2>/dev/null || echo desconhecida)
 # 5. Envio sem sobrescrita e 6. verificação do objeto armazenado.
 STEP="envio"
 T1=$(date +%s)
-put_new "$WORK/backup.tar.age" "${NAME}.dump.age"
-UPLOADED="${NAME}.dump.age"
+put_new "$WORK/backup.tar.age" "${KEY}.dump.age"
+UPLOADED="${KEY}.dump.age"
 if [ "${BACKUP_TEST_FAULT:-}" = "corromper_envio" ] && [ "${BACKUP_DEST#file://}" != "$BACKUP_DEST" ]; then
-  printf 'x' >> "${BACKUP_DEST#file://}/${NAME}.dump.age"   # gancho de teste, só com destino local
+  printf 'x' >> "${BACKUP_DEST#file://}/${KEY}.dump.age"   # gancho de teste, só com destino local
 fi
 T_UPLOAD=$(( $(date +%s) - T1 ))
 STEP="verificacao_do_objeto"
-get_remote "${NAME}.dump.age" "$WORK/check.age"
+get_remote "${KEY}.dump.age" "$WORK/check.age"
 [ "$(sha_of "$WORK/check.age")" = "$ENC_SHA" ] || { echo "SHA-256 do objeto armazenado não confere" >&2; false; }
 
 # 7. Manifesto — gravado por último; é o que marca o backup como completo.
@@ -160,7 +163,7 @@ cat > "$WORK/manifest.json" <<JSON
   "execucao": "${RUN_ID}",
   "inicio": "${STARTED_AT}",
   "fim": "${FINISHED_AT}",
-  "objeto": "${NAME}.dump.age",
+  "objeto": "${KEY}.dump.age",
   "conteudo": ["public.dump", "auxiliar.dump"],
   "snapshot_compartilhado": true,
   "sha256": "${ENC_SHA}",
@@ -173,7 +176,7 @@ cat > "$WORK/manifest.json" <<JSON
   "etapas": { "snapshot": "ok", "exportacao": "ok", "conferencia_do_dump": "ok", "criptografia": "ok", "envio": "ok", "verificacao_do_objeto": "ok" }
 }
 JSON
-put_new "$WORK/manifest.json" "${NAME}.manifest.json"
-UPLOADED="$UPLOADED ${NAME}.manifest.json"
+put_new "$WORK/manifest.json" "${KEY}.manifest.json"
+UPLOADED="$UPLOADED ${KEY}.manifest.json"
 trap - ERR
 echo "[backup] ok nome=${NAME} bytes=${ENC_BYTES} sha256=${ENC_SHA} tabelas_public=${TABLES} funcoes=${FUNCTIONS} exportacao=${T_EXPORT}s"

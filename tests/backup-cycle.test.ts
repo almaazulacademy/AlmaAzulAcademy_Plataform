@@ -22,7 +22,7 @@ import { after, test } from "node:test";
 
 import pg from "pg";
 
-import { catalog, catalogDiff } from "./support/catalog.ts";
+import { aclsEqualToDefault, catalog, catalogDiff, reparsedChecks, sameIgnoringParens, unexplainedAclDiffs } from "./support/catalog.ts";
 import { BOOTSTRAP, realDatabase, realDatabaseUrl, type RealDatabase } from "./support/real-database.ts";
 
 const SERVER = realDatabaseUrl();
@@ -157,7 +157,7 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   const recipient = readFileSync(keyFile, "utf8").match(/public key: (age1\w+)/)![1];
   const dest = `file://${join(dir, "destino")}`;
   const base = { SOURCE_DB_URL: source.url, AGE_RECIPIENT: recipient, BACKUP_DEST: dest, RUN_ID: "teste" };
-  const objects = () => (existsSync(join(dir, "destino")) ? readdirSync(join(dir, "destino")).sort() : []);
+  const objects = () => (existsSync(join(dir, "destino")) ? (readdirSync(join(dir, "destino"), { recursive: true }) as string[]).filter((f) => /\.(age|json|partial)$/.test(f)).sort() : []);
 
   // 1. Backup completo.
   const backup = sh("backup.sh", base);
@@ -166,6 +166,9 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   const manifest = JSON.parse(readFileSync(join(dir, "destino", manifestName), "utf8"));
   assert.equal(manifest.status, "ok");
   assert.match(manifest.sha256, /^[0-9a-f]{64}$/);
+  assert.match(manifestName, /^diario\/alma-azul-diario-\d{8}T\d{6}Z-teste\.manifest\.json$/, "o manifesto fica no prefixo protegido pelo bucket lock");
+  assert.match(manifest.objeto, /^diario\/alma-azul-diario-.*\.dump\.age$/, "o objeto cifrado também");
+  assert.deepEqual(objects(), [manifest.objeto, manifestName].sort(), "só os dois objetos, sem sobra de envio parcial");
   assert.ok(manifest.indice.tabelas_com_dados >= 40, "todas as tabelas de public + auth/storage com dados no índice");
   for (const out of [backup.stdout, backup.stderr]) {
     assert.doesNotMatch(out, /Cliente Fictício|exemplo\.test|postgres:\/\/|AGE-SECRET-KEY/, "nada de dado pessoal, conexão ou chave na saída");
@@ -182,12 +185,22 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   assert.match(restore.stdout, /restricoes_nao_validadas=0/);
   assert.deepEqual(await fingerprints(target.client), await fingerprints(src), "conteúdo idêntico, tabela a tabela");
   const [catSource, catTarget] = [await catalog(src), await catalog(target.client)];
-  const diff = catalogDiff(catSource, catTarget);
-  // A ACL bruta pode diferir só na representação (NULL vs. padrão explícito); o
-  // que decide são os privilégios efetivos, comparados papel a papel.
-  const { acl_bruta: aclRepresentacao, ...effective } = diff;
-  if (aclRepresentacao) t.diagnostic(`acl_bruta difere so na representacao: ${JSON.stringify(aclRepresentacao)}`);
-  assert.deepEqual(effective, {}, "funções (definição, security definer, search_path, dono), privilégios efetivos (PUBLIC, anon, authenticated, service_role…), RLS e FORCE, políticas e papéis, restrições e validação, sequências e valores, índices, gatilhos, colunas, tipos, visões e dependências externas idênticos");
+  // (a) ACL bruta: NULL e ACL explícita igual a acldefault() são a mesma
+  // permissão. Toda diferença precisa ser desse tipo, provado objeto a objeto;
+  // o resto falha. Os privilégios efetivos são comparados à parte, abaixo.
+  const aclNaoExplicada = unexplainedAclDiffs(catSource.acl_bruta, catTarget.acl_bruta, await aclsEqualToDefault(src), await aclsEqualToDefault(target.client));
+  assert.deepEqual(aclNaoExplicada, [], "toda diferença de ACL bruta é padrão explícito × NULL");
+  // (b) CHECK: a restauração relê a definição pelo parser, que achata AND
+  // aninhado. Reproduz a releitura na origem (transação desfeita) e exige que
+  // dê exatamente o texto restaurado, com os mesmos termos fora os parênteses.
+  const soNaOrigem = catSource.restricoes.filter((x) => !catTarget.restricoes.includes(x));
+  const relidas = await reparsedChecks(src, soNaOrigem);
+  for (const { antes, depois } of relidas.values()) assert.ok(sameIgnoringParens(antes, depois), `só parênteses mudam: ${antes} → ${depois}`);
+  const restricoesOrigem = catSource.restricoes.map((item) => (relidas.has(item) ? item.replace(relidas.get(item)!.antes, relidas.get(item)!.depois) : item)).sort();
+  t.diagnostic(`restricoes_relidas=${relidas.size} acl_padrao_explicito_vs_null=${(catalogDiff(catSource, catTarget, 1000).acl_bruta?.soNaOrigem.length ?? 0)}`);
+  const rest = catalogDiff({ ...catSource, restricoes: restricoesOrigem }, catTarget);
+  delete rest.acl_bruta; // já provada em (a)
+  assert.deepEqual(rest, {}, "funções (definição, security definer, search_path, dono), privilégios efetivos (PUBLIC, anon, authenticated, service_role…), RLS e FORCE, políticas e papéis, restrições e validação, sequências e valores, índices, gatilhos, colunas, tipos, visões e dependências externas idênticos");
   for (const name of ["funcoes", "privilegios_funcoes", "privilegios_tabelas", "rls", "politicas", "restricoes", "sequencias", "indices", "gatilhos", "tipos"]) {
     assert.ok(catTarget[name].length > 0, `categoria ${name} não pode estar vazia no restaurado`);
   }
@@ -260,6 +273,7 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
     ["código errado", { BACKUP_DEST: dest, TARGET_DB_URL: fresh.url, RESTORE_TARGET_CODE: "codigo-errado-0000000" }, 3],
     ["banco sem marca (como a produção)", { BACKUP_DEST: dest, TARGET_DB_URL: target.url.replace(/\/[^/]+$/, "/postgres"), RESTORE_TARGET_CODE: fresh.code }, 3],
     ["banco com a aplicação e usuários, mesmo com marca", { BACKUP_DEST: dest, TARGET_DB_URL: source.url, RESTORE_TARGET_CODE: "codigo-de-producao-123" }, 3],
+    ["nome fora do padrão (caminho)", { BACKUP_DEST: dest, TARGET_DB_URL: fresh.url, RESTORE_TARGET_CODE: fresh.code, BACKUP_NAME: "../diario/alma-azul-diario-x" }, 4],
     ["seleção em tabela com dados", { BACKUP_DEST: dest, TARGET_DB_URL: target.url, RESTORE_TARGET_CODE: target.code, RESTORE_SCOPE: "selecao", RESTORE_TABLES: "public.reservations" }, 7],
   ];
   for (const [label, env, code] of refusals) {

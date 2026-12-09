@@ -55,10 +55,11 @@ s3_key() { local p="${BACKUP_DEST#s3://}"; local prefix=""; [ "$p" != "${p#*/}" 
 put_new() {
   case "$BACKUP_DEST" in
     file://*)
-      local dir="${BACKUP_DEST#file://}"; mkdir -p "$dir"
-      [ ! -e "$dir/$2" ] || { echo "objeto já existe no destino" >&2; return 1; }
-      cp "$1" "$dir/.$2.partial" && mv -n "$dir/.$2.partial" "$dir/$2"
-      [ ! -e "$dir/.$2.partial" ] || { rm -f "$dir/.$2.partial"; echo "objeto já existe no destino" >&2; return 1; } ;;
+      local dest="${BACKUP_DEST#file://}/$2"; local part; part="$(dirname "$dest")/.$(basename "$dest").partial"
+      mkdir -p "$(dirname "$dest")"
+      [ ! -e "$dest" ] || { echo "objeto já existe no destino" >&2; return 1; }
+      cp "$1" "$part" && mv -n "$part" "$dest"
+      [ ! -e "$part" ] || { rm -f "$part"; echo "objeto já existe no destino" >&2; return 1; } ;;
     s3://*)
       aws s3api put-object --endpoint-url "${S3_ENDPOINT_URL:?}" --bucket "$(s3_bucket)" --key "$(s3_key "$2")" \
         --body "$1" --if-none-match '*' --checksum-algorithm SHA256 > /dev/null 2> "$WORK/err.envio" ;;

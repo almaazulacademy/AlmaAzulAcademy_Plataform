@@ -139,7 +139,7 @@ Mensal: restauração automática num Postgres descartável do runner → compar
 dão uns 210 MB. **Os dois ficam no gratuito.**
 
 **Recomendação: Cloudflare R2**, com bucket privado em jurisdição UE e bucket
-lock de 35 dias no prefixo `diario/`. Motivos:
+lock de 35 dias no prefixo `diario/` e de 400 dias em `mensal/` (ver 7.1). Motivos:
 
 - a saída de dados é sempre grátis, o que conta para a restauração mensal;
 - o bucket lock impede que até uma credencial vazada apague as cópias recentes;
@@ -365,6 +365,97 @@ Não traz nenhum dado pessoal nem segredo.
   tratar as cópias antigas como expostas. Elas só têm valor para quem também
   tiver acesso ao bucket.
 
+## 7.1 Pontos de arquitetura esclarecidos (revisão de 09/12)
+
+### Teste mensal de restauração sem a chave privada no GitHub
+
+**A chave privada nunca vai para o GitHub**, nem como segredo de Actions. O
+teste mensal é **manual e acompanhado**, no computador da Alma Azul:
+
+1. Preparação única (uma vez só, com o Rudah digitando a senha do Mac quando o
+   instalador pedir): Homebrew, `postgresql@17` e `age`. Sem Docker.
+2. A chave privada fica num arquivo do próprio Mac (fora de qualquer pasta
+   sincronizada), além das duas cópias de guarda. Ninguém a cola em chat.
+3. Uma vez por mês, uma sessão do Claude Code no Mac:
+   - baixa o backup mais recente com uma credencial **só de leitura** do bucket;
+   - cria um banco descartável **local** (`initdb` numa pasta temporária, porta
+     sem acesso externo), com a marca de autorização;
+   - roda `restore.sh` apontando `AGE_IDENTITY_FILE` para o arquivo — o
+     conteúdo da chave nunca é lido para o log;
+   - compara contagens e o catálogo estrutural com o manifesto e grava o
+     resultado (data, nome, tempos, ok/falhou) num registro sem dados pessoais;
+   - apaga o banco descartável.
+4. O Rudah só confirma o resultado. Nenhum comando para ele digitar além da
+   senha do Mac na instalação.
+
+Teste anual mais completo: o mesmo, mas num **projeto Supabase novo e
+descartável** (o Free permite 2 projetos), para provar Auth/Storage reais.
+A produção nunca é destino de teste.
+
+### Nomes e caminhos × prefixos protegidos pelo bucket lock
+
+Corrigido nesta revisão: o objeto agora fica em `<rótulo>/<nome>`
+(`diario/`, `mensal/`, `extraordinario/`), que é exatamente o que o bucket
+lock do R2 protege por prefixo. Antes, tudo ia para a raiz e uma regra de lock
+por prefixo `diario/` não pegaria nada. O teste confere o caminho.
+
+| Prefixo | Quem grava | Bucket lock (mínimo) | Retenção |
+| --- | --- | --- | --- |
+| `diario/` | workflow diário | 35 dias | 30 cópias |
+| `mensal/` | workflow do dia 1 (`rotulo=mensal`) | 400 dias | 12 cópias |
+| `extraordinario/` | disparo manual antes de migration | 35 dias | junto com as diárias |
+
+O `restore.sh` deriva o prefixo do nome e recusa nomes fora do padrão
+(inclusive tentativas de caminho com `../`).
+
+### Compatibilidade com um projeto Supabase novo
+
+O teste de CI usa PostgreSQL 17 puro com `auth`/`storage` simulados. Num
+projeto Supabase novo:
+
+- **public:** a restauração recria tudo (tabelas, funções, RLS, grants para
+  `anon`/`authenticated`/`service_role`, que já existem no projeto novo).
+- **Extensões:** `pgcrypto`, `uuid-ossp`, `pg_net`, `pg_cron`,
+  `pg_stat_statements` e `supabase_vault` precisam estar ligadas antes (ficam
+  em `extensions`, fora do dump de public). O catálogo `dependencias_externas`
+  lista exatamente o que public espera fora dele.
+- **auth.users / identities:** os dados entram com a mesma versão do Auth;
+  se o projeto novo tiver colunas a mais, a carga por `COPY` com colunas
+  nomeadas funciona; se tiver a menos, falha e é preciso ajustar à mão.
+  **Só se prova no ensaio real num projeto novo.**
+- **Fora do dump:** jobs do `pg_cron`, segredos do Vault, configurações de
+  Auth (provedores, URLs, templates), arquivos do Storage (hoje vazio),
+  variáveis da Vercel. Esses ficam no procedimento de DR, item por item.
+
+### Separação entre credenciais de envio e de exclusão
+
+O R2 não tem token "só envio": a permissão de escrita também apaga. Por isso:
+
+- **GitHub (envio):** token de escrita restrito ao bucket. O que o protege de
+  apagar é o **bucket lock**: nenhum objeto com menos de 35 dias (diários) ou
+  400 dias (mensais) pode ser apagado ou sobrescrito, nem com esse token, nem
+  com a conta. O envio usa `If-None-Match: *` e nunca sobrescreve.
+- **Exclusão (retenção):** **não roda no GitHub.** É feita no teste mensal,
+  depois da restauração aprovada, com um token separado guardado só no Mac,
+  seguindo o plano do `retention.mjs`. Se a restauração do mês falhar, nada é
+  apagado.
+- **Leitura (teste mensal):** token só de leitura, também fora do GitHub.
+
+### Proteção da última cópia recuperável
+
+Três camadas independentes:
+
+1. **Bucket lock:** as 35 últimas diárias e as 12 últimas mensais não podem
+   ser apagadas por ninguém durante o prazo.
+2. **Regra da retenção:** nunca apaga o backup ok mais recente; não apaga nada
+   se o último ok tiver mais de 48 horas, se não houver nenhum ok ou se o
+   último teste de restauração falhou.
+3. **Exclusão só depois de restaurar:** quem apaga é o teste mensal, e só
+   depois de provar que uma cópia mais nova abre e confere.
+
+Sem regra de ciclo de vida automática no bucket: ela apagaria por idade mesmo
+se os backups tivessem parado.
+
 ## 8. Teste com dados fictícios (CI)
 
 `tests/backup-cycle.test.ts` roda no CI em PostgreSQL 17 real.
@@ -389,16 +480,18 @@ O teste então verifica:
    - **dados:** md5 de todas as linhas, em todas as tabelas de `public` e nas
      de auth/storage/migrations;
    - **estrutura:**
-     - funções: assinatura, código, `security definer` e permissões;
-     - gatilhos;
-     - políticas RLS e RLS por tabela;
-     - sequências, com o último valor;
-     - índices;
-     - colunas (tipo, padrão, nulidade);
-     - tipos e enums;
-     - donos e grants das tabelas e do schema;
-     - restrições, incluindo as FKs;
-     - dependências para `auth`;
+     - funções: definição completa, dono, `security definer`, `search_path`;
+     - **privilégios efetivos** de cada papel (PUBLIC, `anon`,
+       `authenticated`, `service_role` e os demais) em funções, tabelas,
+       sequências, colunas e no schema;
+     - RLS e FORCE RLS por tabela; políticas com papéis e expressões;
+     - restrições com o estado de validação;
+     - sequências, com o último valor; índices; gatilhos e seu estado;
+     - colunas, tipos e enums, visões;
+     - dependências externas (auth, extensions);
+     - a ACL bruta é registrada, mas só informa: NULL e o padrão explícito são
+       a mesma permissão. `tests/backup-catalog.test.ts` prova que cada
+       categoria acusa a mudança correspondente;
    - **referências:** nenhuma linha de `public` aponta para um usuário de
      `auth.users` inexistente, e todas as restrições estão validadas.
 3. **Fluxo administrativo** no banco restaurado: o detalhe do histórico lê o

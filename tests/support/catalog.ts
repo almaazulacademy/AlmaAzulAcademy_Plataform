@@ -128,3 +128,78 @@ export function catalogDiff(source: Catalog, target: Catalog, limit = 12) {
   }
   return diff;
 }
+
+/**
+ * ACL explícita idêntica ao padrão do dono (acldefault) — a mesma permissão que
+ * NULL. Devolve os itens no formato de `acl_bruta` ("rel x", "fn f(..)", "schema public").
+ */
+export async function aclsEqualToDefault(client: Query): Promise<Set<string>> {
+  const norm = (acl: string) => `(select array_agg(a::text order by a::text) from unnest(${acl}) a)`;
+  const { rows } = await client.query(`
+    select 'rel ' || c.relname as item from pg_class c
+     where c.relnamespace = 'public'::regnamespace and c.relkind in ('r','p','v','m','S') and c.relacl is not null
+       and ${norm("c.relacl")} = ${norm(`acldefault(case when c.relkind = 'S' then 's' else 'r' end::"char", c.relowner)`)}
+    union all
+    select 'fn ' || p.oid::regprocedure::text from pg_proc p
+     where p.pronamespace = 'public'::regnamespace and p.proacl is not null
+       and ${norm("p.proacl")} = ${norm("acldefault('f', p.proowner)")}
+    union all
+    select 'schema public' from pg_namespace n
+     where n.nspname = 'public' and n.nspacl is not null and ${norm("n.nspacl")} = ${norm("acldefault('n', n.nspowner)")}`);
+  return new Set(rows.map((r) => String(r.item)));
+}
+
+/**
+ * Diferenças de ACL bruta que NÃO se explicam por "padrão explícito × NULL".
+ * Um lado pode ter o explícito igual ao padrão; o outro precisa ter NULL.
+ */
+export function unexplainedAclDiffs(source: string[], target: string[], sourceDefault: Set<string>, targetDefault: Set<string>) {
+  const split = (item: string) => {
+    const i = item.lastIndexOf(" ");
+    return [item.slice(0, i), item.slice(i + 1)] as const;
+  };
+  const a = new Map(source.map(split));
+  const b = new Map(target.map(split));
+  const out: string[] = [];
+  for (const key of new Set([...a.keys(), ...b.keys()])) {
+    const [x, y] = [a.get(key), b.get(key)];
+    if (x === y) continue;
+    const ok = (x === "NULL" && y !== undefined && targetDefault.has(key)) || (y === "NULL" && x !== undefined && sourceDefault.has(key));
+    if (!ok) out.push(`${key}: origem=${x ?? "ausente"} destino=${y ?? "ausente"}`);
+  }
+  return out;
+}
+
+/**
+ * Releitura de restrições CHECK pelo parser, como faz a restauração: cria cada
+ * uma de novo (NOT VALID, numa transação desfeita) e devolve a definição que o
+ * Postgres gera. Prova que a única diferença é de agrupamento (AND aninhado ×
+ * AND achatado), sem mudar nada no banco.
+ */
+export async function reparsedChecks(client: Query, items: string[]) {
+  const out = new Map<string, { antes: string; depois: string }>();
+  await client.query("begin");
+  try {
+    for (const item of items) {
+      const [table, name] = item.split(" ");
+      const { rows } = await client.query(
+        `select pg_get_constraintdef(oid) as def from pg_constraint where conrelid = $1::regclass and conname = $2 and contype = 'c'`,
+        [table, name],
+      );
+      if (!rows.length) continue;
+      const antes = String(rows[0].def);
+      const notValid = / NOT VALID$/;
+      await client.query(`alter table ${table} add constraint reparse_tmp ${antes.replace(notValid, "")} not valid`);
+      const again = await client.query(`select pg_get_constraintdef(oid) as def from pg_constraint where conrelid = $1::regclass and conname = 'reparse_tmp'`, [table]);
+      const depois = String(again.rows[0].def).replace(notValid, "") + (notValid.test(antes) ? " NOT VALID" : "");
+      out.set(item, { antes, depois });
+      await client.query(`alter table ${table} drop constraint reparse_tmp`);
+    }
+  } finally {
+    await client.query("rollback");
+  }
+  return out;
+}
+
+/** Mesmo texto ignorando parênteses e espaços: só o agrupamento mudou. */
+export const sameIgnoringParens = (x: string, y: string) => x.replace(/[()\s]/g, "") === y.replace(/[()\s]/g, "");

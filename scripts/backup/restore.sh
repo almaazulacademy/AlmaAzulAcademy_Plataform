@@ -58,14 +58,18 @@ if [ "$SCOPE" = "completo" ]; then
 fi
 
 # 2. Manifesto: só backups completos (status ok) são restaurados.
-get_remote "${BACKUP_NAME}.manifest.json" "$WORK/manifest.json" || refuse 4 "manifesto não encontrado."
+# O nome diz o prefixo: alma-azul-<rótulo>-<data>-<execução> fica em <rótulo>/.
+[[ "$BACKUP_NAME" =~ ^alma-azul-(diario|mensal|extraordinario)-[0-9]{8}T[0-9]{6}Z-[A-Za-z0-9_-]+$ ]] \
+  || refuse 4 "BACKUP_NAME fora do padrão alma-azul-<rótulo>-<data>-<execução>."
+KEY="${BASH_REMATCH[1]}/${BACKUP_NAME}"
+get_remote "${KEY}.manifest.json" "$WORK/manifest.json" || refuse 4 "manifesto não encontrado."
 node -e 'const m=require(process.argv[1]); process.exit(m.status==="ok" && /^[0-9a-f]{64}$/.test(m.sha256) ? 0 : 1)' "$WORK/manifest.json" \
   || refuse 4 "manifesto sem status ok."
 EXPECTED_SHA=$(node -e 'console.log(require(process.argv[1]).sha256)' "$WORK/manifest.json")
 
 # 3. Integridade do objeto antes de decifrar.
 T0=$(date +%s)
-get_remote "${BACKUP_NAME}.dump.age" "$WORK/backup.tar.age" || refuse 5 "objeto não encontrado."
+get_remote "${KEY}.dump.age" "$WORK/backup.tar.age" || refuse 5 "objeto não encontrado."
 [ "$(sha_of "$WORK/backup.tar.age")" = "$EXPECTED_SHA" ] || refuse 5 "SHA-256 não confere com o manifesto."
 
 # 4. Decifrar (texto em claro só em $WORK, apagado na saída).

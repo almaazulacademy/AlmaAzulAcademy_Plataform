@@ -8,7 +8,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { catalog, catalogDiff } from "./support/catalog.ts";
+import { aclsEqualToDefault, catalog, catalogDiff, reparsedChecks, sameIgnoringParens, unexplainedAclDiffs } from "./support/catalog.ts";
 import { fullDatabase } from "./support/full-database.ts";
 
 const db = await fullDatabase();
@@ -65,4 +65,22 @@ test("ACL NULL e ACL explícita igual ao padrão: mesma permissão efetiva, ACL 
   const diff = catalogDiff(a, b);
   assert.ok(diff.acl_bruta, "a representação muda (NULL → explícita)");
   assert.equal(diff.privilegios_tabelas, undefined, "o privilégio efetivo de todos os papéis e de PUBLIC é o mesmo");
+  // A prova usada no ciclo: essa diferença é explicada; um grant real, não.
+  assert.deepEqual(unexplainedAclDiffs(a.acl_bruta, b.acl_bruta, await aclsEqualToDefault(explicit), await aclsEqualToDefault(explicit)), []);
+  await explicit.exec(`grant select on public.acl_teste2 to anon`);
+  const c = await catalog(explicit);
+  const left = unexplainedAclDiffs(a.acl_bruta, c.acl_bruta, new Set(), await aclsEqualToDefault(explicit));
+  assert.equal(left.length, 1, "um grant real a anon não é explicado");
+  assert.match(left[0], /^rel acl_teste2: origem=NULL destino=.*anon/);
+});
+
+test("prova de CHECK: a releitura só muda parênteses e não deixa nada no banco", async () => {
+  const db = await fullDatabase();
+  const items = (await catalog(db)).restricoes.filter((x) => / c CHECK /.test(x));
+  const relidas = await reparsedChecks(db, items);
+  assert.equal(relidas.size, items.length, "toda CHECK foi relida");
+  for (const { antes, depois } of relidas.values()) assert.ok(sameIgnoringParens(antes, depois), `${antes} → ${depois}`);
+  assert.ok(!sameIgnoringParens("CHECK ((a > 1))", "CHECK ((a >= 1))"), "mudança de operador não passa");
+  assert.ok(!sameIgnoringParens("CHECK (((a > 1) AND (b > 1)))", "CHECK (((a > 1) OR (b > 1)))"), "AND × OR não passa");
+  assert.ok(!(await catalog(db)).restricoes.some((x) => x.includes("reparse_tmp")), "nada fica no banco");
 });
