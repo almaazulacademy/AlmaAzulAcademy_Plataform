@@ -124,12 +124,33 @@ trap on_error ERR
 if [ "$SCOPE" = "completo" ]; then
   # public inteiro (sem recriar o schema, que todo projeto já tem) + dados de
   # auth/storage/migrations, numa transação só: ou entra tudo, ou nada.
-  pg_restore --list "$WORK/public.dump" | grep -Ev '^;| SCHEMA - public | COMMENT - SCHEMA public ' > "$WORK/use.public"
+  pg_restore --list "$WORK/public.dump" | restore_use_list > "$WORK/use.public"
   {
     echo "begin;"
     echo "set local session_replication_role = replica;"   # dados de auth sem gatilhos do Auth
     pg_restore --file - "$WORK/auxiliar.dump"
     echo "set local session_replication_role = origin;"
+    # O pg_dump grava as permissões em relação ao padrão do PostgreSQL. No
+    # Supabase, os privilégios padrão do postgres em public dariam TRUNCATE,
+    # REFERENCES e TRIGGER a anon/authenticated em toda tabela criada (visto na
+    # homologação). Volta ao padrão do PostgreSQL antes de criar os objetos; o
+    # próprio dump reaplica, no fim, os privilégios padrão exatos da origem.
+    cat <<'SQL'
+do $$
+declare r record; g text;
+begin
+  for r in select defaclobjtype t, defaclacl from pg_default_acl
+            where defaclrole = current_user::regrole and defaclnamespace = 'public'::regnamespace loop
+    for g in select distinct case when a.grantee = 0 then 'public' else quote_ident(pg_get_userbyid(a.grantee)) end
+               from aclexplode(r.defaclacl) a where a.grantee <> current_user::regrole loop
+      execute format('alter default privileges in schema public revoke all on %s from %s',
+        case r.t when 'r' then 'tables' when 'S' then 'sequences' when 'f' then 'functions' when 'T' then 'types' end, g);
+    end loop;
+    if r.t = 'f' then execute 'alter default privileges in schema public grant execute on functions to public'; end if;
+    if r.t = 'T' then execute 'alter default privileges in schema public grant usage on types to public'; end if;
+  end loop;
+end $$;
+SQL
     pg_restore --file - --use-list "$WORK/use.public" "$WORK/public.dump"
     echo "commit;"
   } > "$WORK/restore.sql" 2> "$WORK/err.pg_restore"
@@ -164,7 +185,7 @@ select 'restauracao: funcoes_public=' || (select count(*) from pg_proc p join pg
   || ' gatilhos_public=' || (select count(*) from pg_trigger t join pg_class c on c.oid=t.tgrelid join pg_namespace n on n.oid=c.relnamespace where n.nspname='public' and not t.tgisinternal)
   || ' politicas_public=' || (select count(*) from pg_policies where schemaname='public')
   || ' sequencias_public=' || (select count(*) from pg_sequences where schemaname='public')
-  || ' restricoes_nao_validadas=' || (select count(*) from pg_constraint where not convalidated);
+  || ' restricoes_nao_validadas=' || (select count(*) from pg_constraint where not convalidated and connamespace = 'public'::regnamespace);
 SQL
 trap - ERR
 
@@ -192,8 +213,8 @@ if [ "$SCOPE" = "completo" ]; then
   CHECK_PERMISSOES=$(ok_unless privilegios)
   STEP="integridade"
   INTEG=$(psql "$TARGET_DB_URL" -X -q -At -v ON_ERROR_STOP=1 2>> "$WORK/err.conferencia" <<'SQL'
-select (select count(*) from pg_constraint where not convalidated)
-     + (select count(*) from pg_trigger t where not t.tgisinternal and not exists (select 1 from pg_proc p where p.oid = t.tgfoid));
+select (select count(*) from pg_constraint where not convalidated and connamespace = 'public'::regnamespace)
+     + (select count(*) from pg_trigger t join pg_class c on c.oid = t.tgrelid where c.relnamespace = 'public'::regnamespace and not t.tgisinternal and not exists (select 1 from pg_proc p where p.oid = t.tgfoid));
 SQL
 )
   [ "$INTEG" = "0" ] && CHECK_INTEGRIDADE="ok" || CHECK_INTEGRIDADE="falhou"
