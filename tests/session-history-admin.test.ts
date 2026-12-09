@@ -755,7 +755,7 @@ test("rota: exige sessão de ADMIN/OPERATOR antes da flag; flag desligada respon
 
 test("menu: item depois da Lista de Presença, só com a flag; o layout passa a flag do servidor", () => {
   const shell = source("components/admin/admin-shell.tsx");
-  assert.match(shell, /item\.href === "\/admin\/presenca" && historyEnabled\s*\?\s*\[item, \{ href: "\/admin\/historico", label: "Histórico de Experiências", icon: History \}\]/);
+  assert.match(shell, /item\.href === "\/admin\/presenca" && historyEnabled\s*\?\s*\[item, \{ href: "\/admin\/historico", label: "Histórico de Experiências", icon: History, document: true \}\]/);
   assert.match(shell, /historyEnabled = false/, "desligado por padrão");
   assert.match(source("app/admin/layout.tsx"), /historyEnabled=\{isSessionHistoryAdminEnabled\(\)\}/);
   assert.match(source(".env.example"), /# SESSION_HISTORY_ADMIN_ENABLED=true/, "documentada e comentada");

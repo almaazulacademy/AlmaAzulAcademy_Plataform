@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Filter, LoaderCircle, Search, X } from "lucide-react";
 
 import { inputClass, labelClass } from "@/components/admin/form-styles";
@@ -66,6 +66,8 @@ type HistoryFiltersProps = {
   currentMonth: string;
 };
 
+const DUPLICATE_SUBMIT_WINDOW_MS = 5_000;
+
 function HistoryFiltersForm({ filters, bases, experiences, instructors, currentMonth }: HistoryFiltersProps) {
   const [pending, setPending] = useState(false);
   const applied = historyDraftFromFilters(filters, currentMonth);
@@ -76,10 +78,19 @@ function HistoryFiltersForm({ filters, bases, experiences, instructors, currentM
   const dirty = JSON.stringify(draft) !== JSON.stringify(applied);
   const showClear = historyHasFilters(filters) || dirty;
 
+  // Último envio: o mesmo endereço pedido de novo enquanto a navegação está
+  // pendente é ignorado (cliques repetidos cancelariam e reiniciariam a carga).
+  // Filtros diferentes passam; e depois de alguns segundos também, para o caso
+  // de a navegação ter sido interrompida (Esc, parar).
+  const lastSubmit = useRef<{ href: string; at: number } | null>(null);
   const apply = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
+    const href = historyDraftHref(draft);
+    const last = lastSubmit.current;
+    if (last && last.href === href && Date.now() - last.at < DUPLICATE_SUBMIT_WINDOW_MS) return;
+    lastSubmit.current = { href, at: Date.now() };
     setPending(true);
-    window.location.assign(historyDraftHref(draft));
+    window.location.assign(href);
   };
 
   const changeBase = (base: string) => setDraft((current) => ({

@@ -121,9 +121,9 @@ test("recusas que contam: inexistente, inativo, vencido, ainda não válido, esg
   const exhausted = await coupon({ maxUses: 1 });
   ready((await reserveAs(origin(), await couponRequest(sessionId, exhausted.code))).outcome);
   const expired = await coupon();
-  await h.fx.rows(`update public.coupons set valid_until = current_date - 1 where id = $1::uuid`, [expired.id]);
+  await h.fx.rows(`update public.coupons set valid_until = public.coupon_today() - 1 where id = $1::uuid`, [expired.id]);
   const future = await coupon();
-  await h.fx.rows(`update public.coupons set valid_from = current_date + 5 where id = $1::uuid`, [future.id]);
+  await h.fx.rows(`update public.coupons set valid_from = public.coupon_today() + 5 where id = $1::uuid`, [future.id]);
   const other = await coupon();
   await h.fx.rows(`update public.coupons set scope = 'SELECTED' where id = $1::uuid`, [other.id]);
   const client = origin();

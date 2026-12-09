@@ -109,7 +109,9 @@ test("formulário: campos controlados pelo rascunho, nunca defaultValue/defaultC
 
 test("aplicar e limpar: URL canônica por navegação de documento; sem roteador do Next dentro do histórico", () => {
   const form = code("components/admin/history/history-filters.tsx");
-  assert.match(form, /event\.preventDefault\(\);\s*setPending\(true\);\s*window\.location\.assign\(historyDraftHref\(draft\)\);/);
+  assert.match(form, /event\.preventDefault\(\);\s*const href = historyDraftHref\(draft\);[\s\S]*?setPending\(true\);\s*window\.location\.assign\(href\);/);
+  // Envio repetido do mesmo endereço com navegação pendente é ignorado.
+  assert.match(form, /if \(last && last\.href === href && Date\.now\(\) - last\.at < DUPLICATE_SUBMIT_WINDOW_MS\) return;\s*lastSubmit\.current = \{ href, at: Date\.now\(\) \};/);
   assert.doesNotMatch(form, /useRouter|router\.push|next\/link|next\/form/, "o roteador do Next prendia a 2ª navegação seguida");
   assert.match(form, /<a\s+href=\{SESSION_HISTORY_PATH\}/, "Limpar filtros é um link comum");
   assert.match(form, /setDraft\(historyDraftFromFilters\(\{ \.\.\.DEFAULT_HISTORY_FILTERS \}, currentMonth\)\)/, "limpar zera também edições não aplicadas");
@@ -129,4 +131,15 @@ test("chave do formulário muda com qualquer filtro ou página e é estável par
   assert.notEqual(key(a), key({ ...a, base: "" }));
   assert.notEqual(key(a), key({ ...a, pageSize: 50 }));
   assert.notEqual(key(a), key({ ...a, withoutInstructor: true }));
+});
+
+test("menu lateral: só o Histórico abre por navegação de documento; as demais áreas seguem com o Link do Next", () => {
+  const shell = code("components/admin/admin-shell.tsx");
+  assert.match(shell, /href: "\/admin\/historico", label: "Histórico de Experiências", icon: History, document: true/);
+  assert.equal((shell.match(/document: true/g) ?? []).length, 1, "nenhum outro item vira navegação de documento");
+  assert.match(shell, /const ItemLink = item\.document \? "a" : Link;/);
+  // Mesmo destaque, estilo e fechamento do menu mobile para os dois tipos de link.
+  assert.match(shell, /<ItemLink[\s\S]*?onClick=\{\(\) => setMobileOpen\(false\)\}[\s\S]*?aria-current=\{active \? "page" : undefined\}/);
+  // A flag continua decidindo se o item existe.
+  assert.match(shell, /item\.href === "\/admin\/presenca" && historyEnabled/);
 });

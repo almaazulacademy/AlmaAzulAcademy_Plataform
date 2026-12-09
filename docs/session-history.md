@@ -568,6 +568,70 @@ permitida. Aplicar filtros volta à página 1; "Limpar filtros" volta ao padrão
 voltar/avançar/atualizar preservam tudo (formulário GET). "Todo o histórico"
 alcança agosto de 2026 e qualquer turma antiga.
 
+### Sincronização dos filtros e navegação por documento (PR #95)
+
+Na homologação da F2 apareceram dois defeitos: o formulário mostrava filtros
+diferentes da URL, e a lista ficava parada na página anterior.
+
+**Formulário dessincronizado (causa comprovada).** Os campos usavam
+`defaultValue`/`defaultChecked`, e o seletor de período tinha estado próprio,
+criado uma única vez. Quando "Limpar filtros" ou voltar/avançar trocavam de URL
+sem recarregar o documento, o React reaproveitava os campos montados com os
+valores antigos. Agora:
+
+- o formulário é um rascunho controlado (`historyDraftFromFilters`) que nasce
+  dos filtros já validados pelo servidor;
+- ele é montado de novo a cada URL (`key` = URL canônica com a página);
+- é remontado depois da hidratação e no `pageshow` com `persisted` (cache de
+  voltar/avançar), sem depender só de `autoComplete="off"`;
+- "Limpar filtros" também desfaz edições ainda não aplicadas.
+
+**Lista presa (evidência obtida, causa interna não demonstrada).** Em build de
+produção (Next 15.5.22), a segunda navegação client-side seguida dentro de
+`/admin/historico` ficava suspensa: URL, lista e formulário parados, sem erro no
+console. A reprodução foi feita em ambiente isolado, com dados fictícios e uma
+página mínima:
+
+| Variante | Navegações aplicadas |
+| --- | --- |
+| rápida e pequena | 6/6 |
+| rápida e grande (~140 KB) | 6/6 |
+| lenta (150 ms) e pequena | 10/10 |
+| lenta e grande | 1/6 |
+
+A página real, antes da correção, aplicou 1 de 7. O servidor de
+desenvolvimento não reproduz o problema. O React fica suspenso no ponto do
+roteador do Next que espera os dados do segmento; daí a hipótese de um defeito
+do roteador com resposta grande e lenta. Essa causa interna não foi isolada no
+código do Next: o que está demonstrado é o gatilho observado acima. Envolver os
+dados num `<Suspense>` não resolveu (1/7).
+
+**Por que navegação por documento.** Como o mecanismo que trava é a navegação
+client-side do Next, aplicar, limpar e paginar passaram a carregar a página
+inteira com a URL canônica: `<a href>` comum e
+`window.location.assign(historyDraftHref(draft))`. Cada URL é uma página comum,
+e voltar/avançar/atualizar mostram exatamente o que ela descreve. Não é
+recarregamento forçado e não usa `router.refresh()`. Enquanto a navegação está
+pendente, um novo envio do mesmo endereço é ignorado (5 s); filtros diferentes
+passam.
+
+**Só no Histórico.** A estratégia vale para os links internos da página e para
+o item "Histórico de Experiências" do menu lateral (`document: true` em
+`components/admin/admin-shell.tsx`). Ele precisa dela porque, clicado a partir
+de uma página do histórico, é uma navegação para a mesma rota. Os demais itens
+do menu e as outras áreas do painel seguem com o `Link` do Next. Destaque do
+item ativo, estilo, fechamento do menu mobile, flag e permissões não mudam.
+
+**Impacto esperado de desempenho.** Cada aplicar/paginar recarrega o documento
+inteiro: HTML, layout do painel e JavaScript, que vem do cache do navegador. São
+algumas dezenas de KB e um ciclo de hidratação a mais do que a navegação
+client-side. As consultas ao banco são as mesmas, uma RPC por página.
+
+**Reavaliação.** Depois de uma atualização do Next.js, refazer o roteiro do
+ambiente isolado (build de produção, resposta grande e lenta, várias navegações
+seguidas na mesma rota). Se a navegação client-side não travar mais, dá para
+voltar a ela no Histórico.
+
 ### Indicadores e denominadores
 
 Todos vêm dos KPIs do banco sobre o **recorte filtrado inteiro**, não da página.
@@ -660,3 +724,26 @@ gravaram em `admin_audit_log` ficam. Idempotente.
 - `tests/session-history-admin-volume.test.ts` (Postgres real, obrigatório no
   CI): 20.000 turmas e 40.000 reservas; tempo da página no início, meio e fim
   da paginação e com filtros de mês, sem instrutor e por instrutor.
+- `tests/session-history-filters-sync.test.ts` (PR #95): URL canônica do
+  rascunho, ida e volta, rascunho nascido da URL validada, campos controlados,
+  contrato da navegação por documento (inclusive o bloqueio de envio repetido),
+  chave do formulário por URL e item do menu (só o Histórico por documento).
+
+### Fixture de cupons dependente do fuso (PR #95)
+
+O CI do PR #95 (run 48206269661) reprovou `coupon-rate-limit` ("recusas que
+contam"): `LIMITE-4` respondeu 200 em vez de 422. A fixture usava
+`current_date - 1` e `current_date + 5`. `current_date` segue o fuso da sessão
+do banco, que é UTC no CI, enquanto a regra comercial compara com
+`coupon_today()` = `(now() at time zone 'America/Sao_Paulo')::date`. Entre 21:00
+e 23:59 de Brasília as duas datas diferem. Nessa janela o cupom "vencido ontem"
+pela data UTC ainda é válido em Brasília. O CI rodou às 22:38 BRT.
+
+A regra comercial está certa e não mudou. Só as fixtures passaram a usar
+`public.coupon_today() - 1` e `+ 5`. Para isso, `tests/coupon-validity-timezone.test.ts`:
+
+- fixa o relógio no instante da falha (`tests/support/coupon-midnight-clock.ts`)
+  e o fuso da sessão em UTC;
+- reproduz a falha com a fixture antiga e mostra que a nova vence o cupom de fato;
+- confere as bordas da meia-noite em UTC e em Brasília;
+- garante que o arquivo não volte a usar `current_date`.
