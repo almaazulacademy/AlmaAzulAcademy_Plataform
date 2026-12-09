@@ -5,13 +5,18 @@
  * `lib/reservations/validation.ts`), mas o histórico tem números antigos e
  * digitados de outras formas. Aqui o número é validado antes de virar link:
  *
- * - brasileiro: DDD válido (11–99, sem zero) e 8 dígitos (fixo) ou 9 começando
- *   por 9 (celular), com ou sem o 55 na frente — o 55 nunca é duplicado;
+ * - brasileiro: DDD da lista da ANATEL (67 códigos) e 8 dígitos (fixo, 2–5) ou
+ *   9 começando por 9 (celular), com ou sem o 55 na frente — o 55 nunca é
+ *   duplicado. Sem `+`, um número só é tratado como brasileiro se formar um
+ *   brasileiro válido; o resto fica "formato não reconhecido";
  * - internacional: só com `+` ou `00` explícitos, 8 a 15 dígitos (E.164) e
  *   código de país que não começa com zero. Nunca se presume que um número
  *   estrangeiro é brasileiro, nem o contrário;
  * - qualquer outra coisa é inválida: nada de link, a tela mostra o texto como
  *   está, para leitura manual.
+ *
+ * Validar é só conferir o **formato**: o sistema não sabe se o número existe,
+ * se é da pessoa ou se tem WhatsApp — a tela não promete isso.
  *
  * Nada aqui envia mensagem. O link `https://wa.me/` só abre a conversa com o
  * texto sugerido, que a pessoa revisa e envia (ou não). Ter telefone não é
@@ -33,13 +38,20 @@ export type ContactPhone =
     }
   | { valid: false; reason: "MISSING" | "INVALID"; raw: string };
 
-const BR_DDD = /^[1-9][1-9]$/;
+/** DDDs em uso no Brasil (plano de numeração da ANATEL). */
+const BR_DDD = new Set([
+  "11", "12", "13", "14", "15", "16", "17", "18", "19", "21", "22", "24", "27", "28",
+  "31", "32", "33", "34", "35", "37", "38", "41", "42", "43", "44", "45", "46", "47", "48", "49",
+  "51", "53", "54", "55", "61", "62", "63", "64", "65", "66", "67", "68", "69",
+  "71", "73", "74", "75", "77", "79", "81", "82", "83", "84", "85", "86", "87", "88", "89",
+  "91", "92", "93", "94", "95", "96", "97", "98", "99",
+]);
 
 function brazilian(national: string): ContactPhone | null {
   if (national.length !== 10 && national.length !== 11) return null;
   const ddd = national.slice(0, 2);
   const number = national.slice(2);
-  if (!BR_DDD.test(ddd)) return null;
+  if (!BR_DDD.has(ddd)) return null;
   if (number.length === 9 && number[0] !== "9") return null;
   if (number.length === 8 && !/^[2-5]/.test(number)) return null;
   const formatted = number.length === 9 ? `${number.slice(0, 5)}-${number.slice(5)}` : `${number.slice(0, 4)}-${number.slice(4)}`;

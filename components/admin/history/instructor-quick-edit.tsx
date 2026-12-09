@@ -4,14 +4,14 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Loader2, Pencil, Search, UserPlus, X } from "lucide-react";
 
 import { fieldErrorClass, inputClass, labelClass, textareaClass } from "@/components/admin/form-styles";
-import { useToast } from "@/components/admin/toast-provider";
 import { Button } from "@/components/ui/button";
 import type { HistoryInstructor } from "@/lib/admin/session-history";
 import {
   MAX_INSTRUCTORS,
   REASON_MIN_LENGTH,
+  UNKNOWN_RESULT_MESSAGE,
   instructorChanges,
-  sortInstructors,
+  sendHistoryMutation,
   type EligibleInstructor,
   type HistoryWriteState,
 } from "@/lib/admin/session-history-detail";
@@ -50,10 +50,12 @@ export type InstructorQuickEditProps = {
   sessionLabel: string;
   instructors: HistoryInstructor[];
   revision: number | null;
-  /** Salvou: instrutores e revisão novos. */
-  onSaved: (instructors: HistoryInstructor[], revision: number) => void;
-  /** Outro administrador mudou a turma: estado atual do banco. */
-  onRefreshed: (instructors: HistoryInstructor[], revision: number) => void;
+  /**
+   * O editor terminou e o banco pode ter mudado (gravou, houve conflito ou o
+   * resultado ficou desconhecido): a listagem deve ser lida de novo do banco.
+   * `message` é o aviso a mostrar depois (null = nada a anunciar).
+   */
+  onSettled: (message: string | null) => void;
 };
 
 /**
@@ -62,12 +64,21 @@ export type InstructorQuickEditProps = {
  * Popover no desktop, painel inferior no celular. A lista de elegíveis vem do
  * banco (ADMIN e INSTRUCTOR ativos). Quem já está vinculado continua na lista
  * mesmo desativado — marcado — e pode ficar sem impedir a edição dos demais.
- * Papel (responsável/apoio) é opcional. Remover exige motivo. Em conflito de
- * revisão, nada é sobrescrito: a lista atual aparece e a escolha fica para
- * revisar antes de salvar de novo.
+ * Papel (responsável/apoio) é opcional. Remover exige motivo.
+ *
+ * O editor nunca altera a listagem sozinho. Em conflito de revisão ele continua
+ * aberto, mostra quem está vinculado agora (no banco), mantém o rascunho e
+ * exige um novo "Salvar" — com a revisão nova — ou "Usar a lista atual". Só ao
+ * terminar (salvou, ou fechou depois de descobrir que o banco mudou) ele chama
+ * `onSettled`, e a listagem é relida do banco: a turma sai do recorte só então,
+ * sem interromper a resolução do conflito.
+ *
+ * Resultado desconhecido (rede caiu, 5xx): não afirma que nada foi gravado,
+ * consulta o estado atual e não repete a gravação sozinho. A revisão antiga
+ * protege contra duplicidade — se a gravação tiver sido confirmada, repetir
+ * com ela dá conflito.
  */
-export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revision, onSaved, onRefreshed }: InstructorQuickEditProps) {
-  const { notify } = useToast();
+export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revision, onSettled }: InstructorQuickEditProps) {
   const [open, setOpen] = useState(false);
   const [eligible, setEligible] = useState<EligibleInstructor[] | null>(null);
   const [base, setBase] = useState<{ instructors: HistoryInstructor[]; revision: number | null }>({ instructors, revision });
@@ -78,6 +89,9 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState(false);
+  const [unknown, setUnknown] = useState(false);
+  /** O banco mudou desde que a listagem foi carregada: ao fechar, ela é relida. */
+  const [stale, setStale] = useState(false);
   const panelId = useId();
   const triggerRef = useRef<HTMLButtonElement>(null);
 
@@ -89,6 +103,8 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
     setReason("");
     setError("");
     setConflict(false);
+    setUnknown(false);
+    setStale(false);
     setLoading(true);
     try {
       const [list, state] = await Promise.all([loadEligible(), revision === null ? loadState(sessionId) : Promise.resolve(null)]);
@@ -107,7 +123,14 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
   const close = () => {
     if (saving) return;
     setOpen(false);
-    triggerRef.current?.focus();
+    if (stale) onSettled(null);
+    else triggerRef.current?.focus();
+  };
+
+  const useCurrent = () => {
+    setSelected(new Map(base.instructors.map((item) => [item.userId, item.role])));
+    setReason("");
+    setError("");
   };
 
   useEffect(() => {
@@ -151,33 +174,38 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
     }
     setSaving(true);
     setError("");
-    try {
-      const response = await fetch(`/api/admin/session-history/${sessionId}/instructors`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ expectedRevision: base.revision, instructors: desired, reason: needsReason ? reason.trim() : null }),
-      });
-      const payload = await response.json().catch(() => ({})) as { revision?: number; message?: string; code?: string; state?: HistoryWriteState };
-      if (response.ok && typeof payload.revision === "number") {
-        const next = sortInstructors(desired.map(({ userId, role }) => {
-          const known = base.instructors.find((item) => item.userId === userId);
-          return { userId, role, displayName: known?.displayName ?? nameOf(userId), isActive: known ? known.isActive : true };
-        }));
-        onSaved(next, payload.revision);
-        notify({ title: "Instrutores salvos", description: next.length ? next.map((item) => item.displayName).join(", ") : "A turma ficou sem instrutor." });
-        setOpen(false);
-        triggerRef.current?.focus();
-        return;
-      }
-      if (response.status === 409 && payload.state) {
+    const result = await sendHistoryMutation(`/api/admin/session-history/${sessionId}/instructors`, "PUT",
+      { expectedRevision: base.revision, instructors: desired, reason: needsReason ? reason.trim() : null }, "revision");
+    if (result.kind === "ok") {
+      const names = desired.map(({ userId }) => nameOf(userId));
+      setSaving(false);
+      setOpen(false);
+      onSettled(`Instrutores salvos em ${sessionLabel}: ${names.length ? names.join(", ") : "a turma ficou sem instrutor"}.`);
+      return;
+    }
+    if (result.kind === "refused") {
+      const state = result.body.state as HistoryWriteState | undefined;
+      if (result.status === 409 && state) {
         // Não sobrescreve: mostra a lista atual e mantém a escolha para revisar.
-        setBase({ instructors: payload.state.instructors, revision: payload.state.revisions.instructors });
-        onRefreshed(payload.state.instructors, payload.state.revisions.instructors);
+        setBase({ instructors: state.instructors, revision: state.revisions.instructors });
         setConflict(true);
+        setUnknown(false);
+        setStale(true);
       }
-      setError(payload.message ?? "Não foi possível salvar os instrutores.");
+      setError(typeof result.body.message === "string" ? result.body.message : "Não foi possível salvar os instrutores.");
+      setSaving(false);
+      return;
+    }
+    // Desconhecido: pode ter gravado. Mostra o estado atual, sem repetir nada.
+    setUnknown(true);
+    setConflict(false);
+    setStale(true);
+    setError(UNKNOWN_RESULT_MESSAGE);
+    try {
+      const state = await loadState(sessionId);
+      setBase({ instructors: state.instructors, revision: state.revisions.instructors });
     } catch {
-      setError("Sem conexão com o servidor. Nada foi salvo; tente de novo.");
+      setBase((current) => ({ ...current, revision: null }));
     } finally {
       setSaving(false);
     }
@@ -223,10 +251,25 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
               <p className="mt-4 flex items-center gap-2 text-sm text-ink/60" role="status"><Loader2 className="size-4 animate-spin" aria-hidden />Carregando instrutores…</p>
             ) : (
               <>
+                {unknown ? (
+                  <div className="mt-4 rounded-2xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900" role="status" data-history-unknown>
+                    <p className="font-semibold">Estado atual da turma{base.revision === null ? "" : " (consultado agora)"}</p>
+                    {base.revision === null ? (
+                      <p className="mt-1">Também não foi possível consultar o estado atual. Feche e confira a turma antes de tentar de novo.</p>
+                    ) : (
+                      <p className="mt-1">
+                        Vinculados: {base.instructors.length ? base.instructors.map((item) => item.displayName).join(", ") : "nenhum"}.{" "}
+                        {hasChanges ? "Sua escolha ainda difere do estado atual: revise e salve de novo, se for o caso." : "O estado atual já corresponde à sua escolha."}
+                      </p>
+                    )}
+                  </div>
+                ) : null}
+
                 {conflict ? (
                   <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900" role="alert" data-history-conflict>
                     <p className="font-semibold">A turma foi alterada por outro administrador.</p>
-                    <p className="mt-1">Vinculados agora: {base.instructors.length ? base.instructors.map((item) => item.displayName).join(", ") : "nenhum"}. Sua escolha está abaixo; revise e salve de novo, ou cancele.</p>
+                    <p className="mt-1">Vinculados agora: {base.instructors.length ? base.instructors.map((item) => item.displayName).join(", ") : "nenhum"}. Sua escolha continua marcada abaixo e nada foi gravado; revise e salve de novo, ou use a lista atual.</p>
+                    <button type="button" className="mt-2 font-semibold underline underline-offset-2" onClick={useCurrent} disabled={saving} data-history-use-current>Usar a lista atual</button>
                   </div>
                 ) : null}
 
@@ -289,7 +332,7 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
                 {error ? <p className={fieldErrorClass} role="alert">{error}</p> : null}
 
                 <div className="mt-4 flex justify-end gap-2">
-                  <Button type="button" size="sm" variant="ghost" onClick={close} disabled={saving}>Cancelar</Button>
+                  <Button type="button" size="sm" variant="ghost" onClick={close} disabled={saving}>{stale ? "Fechar" : "Cancelar"}</Button>
                   <Button type="button" size="sm" onClick={save} disabled={saving || !hasChanges || base.revision === null}>
                     {saving ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Check className="size-4" aria-hidden />}
                     {saving ? "Salvando…" : "Salvar"}

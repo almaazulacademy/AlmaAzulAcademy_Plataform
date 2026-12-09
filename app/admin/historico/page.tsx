@@ -2,6 +2,7 @@ import { notFound } from "next/navigation";
 import { ChevronLeft, ChevronRight, Info } from "lucide-react";
 
 import { HistoryFilters } from "@/components/admin/history/history-filters";
+import { HistoryRefreshNotice } from "@/components/admin/history/history-refresh-notice";
 import { HistoryResults } from "@/components/admin/history/history-results";
 import { AdminPageHeader } from "@/components/admin/page-header";
 import { AdminEmptyState, AdminErrorState } from "@/components/admin/states";
@@ -148,6 +149,7 @@ export default async function AdminHistoryPage({ searchParams }: { searchParams:
       <AdminPageHeader eyebrow="Operação" title={TITLE} description={DESCRIPTION} />
       {filterForm}
       <Notices notices={notices} />
+      {canEditInstructors ? <HistoryRefreshNotice /> : null}
 
       {page.total === 0 || beyondLast ? (
         <>
@@ -169,9 +171,9 @@ export default async function AdminHistoryPage({ searchParams }: { searchParams:
               />
             ) : (
               <AdminEmptyState
-                title="Esta página não tem turmas"
-                description="O recorte tem menos páginas do que o endereço pediu."
-                action={<a href={historyHref(filters, { page: 1 })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ir para a primeira página</a>}
+                title="Esta página não tem mais turmas"
+                description={`O recorte agora tem ${pages.toLocaleString("pt-BR")} ${pages === 1 ? "página" : "páginas"} — por exemplo, porque turmas mudaram e saíram do filtro. Nenhuma turma foi apagada.`}
+                action={<a href={historyHref(filters, { page: pages })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ir para a última página</a>}
               />
             )}
           </div>
@@ -182,13 +184,13 @@ export default async function AdminHistoryPage({ searchParams }: { searchParams:
           kpis={page.kpis}
           summary={{ total: page.total, offset: page.offset, periodLabel: historyPeriodLabel(filters, now), scopeLabel }}
           scopeAll={filters.scope === "ALL"}
-          filter={{ withoutInstructor: filters.withoutInstructor, instructorId: filters.instructorId || null }}
           canEditInstructors={canEditInstructors}
           detailReturnPath={detailReturnPath}
         />
       )}
 
-      {pages > 1 ? (
+      {/* Página além da última: o estado vazio já leva à última; "Página N de M" aqui seria enganoso. */}
+      {pages > 1 && !beyondLast ? (
         <nav className="mt-6 flex items-center justify-between gap-3" aria-label="Paginação do histórico">
           {filters.page > 1
             ? <a href={historyHref(filters, { page: Math.min(filters.page - 1, pages) })} className={buttonVariants({ variant: "outline", size: "sm" })} rel="prev"><ChevronLeft className="size-4" aria-hidden /> Anterior</a>

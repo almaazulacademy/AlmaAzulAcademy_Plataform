@@ -3,7 +3,7 @@
 import { InstructorQuickEdit } from "@/components/admin/history/instructor-quick-edit";
 import type { HistoryInstructor } from "@/lib/admin/session-history";
 
-/** O mesmo editor da listagem; no detalhe, depois de salvar, a página é recarregada para mostrar o histórico novo. */
+/** O mesmo editor da listagem; no detalhe, quando ele termina (salvou ou o banco mudou), a página é relida para mostrar o estado e o histórico atuais. */
 export function DetailInstructorEditor(props: { sessionId: string; sessionLabel: string; instructors: HistoryInstructor[]; revision: number }) {
-  return <InstructorQuickEdit {...props} onSaved={() => window.location.reload()} onRefreshed={() => undefined} />;
+  return <InstructorQuickEdit {...props} onSettled={() => window.location.reload()} />;
 }

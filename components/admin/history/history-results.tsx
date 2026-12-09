@@ -1,13 +1,13 @@
 "use client";
 
 import { useState } from "react";
-import { Info } from "lucide-react";
+import { Loader2 } from "lucide-react";
 
 import { HistoryIndicators } from "@/components/admin/history/history-indicators";
 import { HistoryList } from "@/components/admin/history/history-list";
 import { InstructorQuickEdit } from "@/components/admin/history/instructor-quick-edit";
-import { historyIndicators, type HistoryInstructor, type HistoryKpis, type HistoryRow } from "@/lib/admin/session-history";
-import { historyDetailHref, kpisAfterInstructorEdit, rowStillMatches, type ListingFilterContext } from "@/lib/admin/session-history-detail";
+import { historyIndicators, type HistoryKpis, type HistoryRow } from "@/lib/admin/session-history";
+import { HISTORY_REFRESH_KEY, historyDetailHref, type HistoryRefreshNote } from "@/lib/admin/session-history-detail";
 import { formatSessionDate, formatSessionTime } from "@/lib/sessions/date-time";
 
 type Summary = { total: number; offset: number; periodLabel: string; scopeLabel: string };
@@ -15,39 +15,39 @@ type Summary = { total: number; offset: number; periodLabel: string; scopeLabel:
 /**
  * Indicadores e lista do histórico, com a edição rápida de instrutores (F3).
  *
- * Depois de salvar, nada é recarregado nem consultado de novo: a linha recebe
- * os instrutores novos e os indicadores são recalculados com a mesma
- * aritmética do banco (`kpisAfterInstructorEdit`). Se a turma deixar de
- * pertencer ao recorte (filtro "sem instrutor" ou por instrutor), ela sai da
- * página e os totais descontam os números dela. Filtros e página continuam os
- * mesmos (a URL não muda); a próxima navegação, por documento, já vem do banco.
+ * O banco é a única referência dos totais. Quando o editor termina (salvou,
+ * ou descobriu que a turma mudou), a página é relida **na mesma URL** por
+ * navegação de documento (`location.reload()`):
+ *
+ * - uma única consulta do recorte (a mesma `admin_session_history_list` da
+ *   F2), nada de consulta por linha nem segunda agregação no navegador;
+ * - filtros e página continuam os da URL; total, páginas, indicadores e linhas
+ *   vêm prontos do banco — a turma que saiu do recorte some, as seguintes sobem
+ *   para a página e "página além da última" é tratada pela página do servidor;
+ * - documento, e não `router.refresh()`, pelo mesmo motivo do PR #95: a
+ *   navegação do Next na mesma rota do histórico travava.
+ *
+ * O aviso do que foi salvo e a posição da rolagem atravessam a recarga por
+ * `sessionStorage` (`HistoryRefreshNotice`), só na mesma URL e por segundos.
  */
-export function HistoryResults({ rows: initialRows, kpis: initialKpis, summary, scopeAll, filter, canEditInstructors, detailReturnPath }: {
+export function HistoryResults({ rows, kpis, summary, scopeAll, canEditInstructors, detailReturnPath }: {
   rows: HistoryRow[];
   kpis: HistoryKpis;
   summary: Summary;
   scopeAll: boolean;
-  filter: ListingFilterContext;
   canEditInstructors: boolean;
   /** URL atual da listagem, para o detalhe voltar a ela; null sem detalhamento. */
   detailReturnPath: string | null;
 }) {
-  const [rows, setRows] = useState(initialRows);
-  const [kpis, setKpis] = useState(initialKpis);
-  const [left, setLeft] = useState(0);
-
-  const applyInstructors = (row: HistoryRow, instructors: HistoryInstructor[], revision: number) => {
-    const stillMatches = rowStillMatches(instructors, filter);
-    setKpis((current) => kpisAfterInstructorEdit(current, row, instructors, stillMatches));
-    if (stillMatches) {
-      setRows((current) => current.map((item) => (item.sessionId === row.sessionId ? { ...item, instructors, instructorsRevision: revision } : item)));
-    } else {
-      setRows((current) => current.filter((item) => item.sessionId !== row.sessionId));
-      setLeft((count) => count + 1);
-    }
+  const [refreshing, setRefreshing] = useState(false);
+  const refresh = (message: string | null) => {
+    const value: HistoryRefreshNote = { url: window.location.href, message, scrollY: window.scrollY, at: Date.now() };
+    window.sessionStorage.setItem(HISTORY_REFRESH_KEY, JSON.stringify(value));
+    setRefreshing(true);
+    window.location.reload();
   };
 
-  const total = summary.total - left;
+  const total = summary.total;
   const first = total === 0 ? 0 : summary.offset + 1;
   const last = summary.offset + rows.length;
 
@@ -59,17 +59,13 @@ export function HistoryResults({ rows: initialRows, kpis: initialKpis, summary, 
           : `${total.toLocaleString("pt-BR")} ${total === 1 ? "turma" : "turmas"} em ${summary.periodLabel} (${summary.scopeLabel})${rows.length ? ` · mostrando ${first}–${last}` : ""}`}
       </p>
 
-      {total > 0 ? <HistoryIndicators indicators={historyIndicators(kpis)} scopeAll={scopeAll} /> : null}
-
-      {left > 0 ? (
-        <div className="mt-6 flex items-start gap-2 rounded-2xl border border-sky-200 bg-sky-50 p-4 text-sm text-sky-900" role="status" data-history-left-filter>
-          <Info className="mt-0.5 size-4 shrink-0" aria-hidden />
-          <p>
-            {left === 1 ? "1 turma recebeu instrutor e saiu" : `${left} turmas mudaram de instrutor e saíram`} deste recorte. Os indicadores já
-            consideram a mudança; a paginação é recalculada ao trocar de página.
-          </p>
+      {refreshing ? (
+        <div className="fixed inset-x-0 top-4 z-[95] mx-auto flex w-fit items-center gap-2 rounded-full bg-ink px-4 py-2 text-sm text-white shadow-soft" role="status" data-history-refreshing>
+          <Loader2 className="size-4 animate-spin" aria-hidden />Atualizando a lista…
         </div>
       ) : null}
+
+      {total > 0 ? <HistoryIndicators indicators={historyIndicators(kpis)} scopeAll={scopeAll} /> : null}
 
       <div className="mt-6">
         <HistoryList
@@ -82,8 +78,7 @@ export function HistoryResults({ rows: initialRows, kpis: initialKpis, summary, 
               sessionLabel={`${row.experienceTitle}, ${formatSessionDate(row.startsAt)} ${formatSessionTime(row.startsAt)}`}
               instructors={row.instructors}
               revision={row.instructorsRevision}
-              onSaved={(instructors, revision) => applyInstructors(row, instructors, revision)}
-              onRefreshed={(instructors, revision) => applyInstructors(row, instructors, revision)}
+              onSettled={refresh}
             />
           ) : undefined}
         />

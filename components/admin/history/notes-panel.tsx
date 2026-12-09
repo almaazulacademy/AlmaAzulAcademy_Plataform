@@ -6,13 +6,17 @@ import { Loader2, Save } from "lucide-react";
 import { fieldErrorClass, textareaClass } from "@/components/admin/form-styles";
 import { useToast } from "@/components/admin/toast-provider";
 import { Button } from "@/components/ui/button";
-import { NOTES_GUIDANCE, NOTES_MAX_LENGTH, type HistoryWriteState } from "@/lib/admin/session-history-detail";
+import { NOTES_GUIDANCE, NOTES_MAX_LENGTH, UNKNOWN_RESULT_MESSAGE, sendHistoryMutation, type HistoryWriteState } from "@/lib/admin/session-history-detail";
 
 /**
  * Observação interna da turma (até 2.000 caracteres, sem dado pessoal). Salvar
  * com o texto vazio limpa a observação. Em conflito, o texto do outro
  * administrador aparece e quem decide é você: usar o texto atual ou manter o
  * seu e salvar por cima, de propósito.
+ *
+ * Resultado desconhecido (rede caiu, 5xx): não diz que nada foi salvo; lê o
+ * texto atual da turma e, se ele for diferente do seu, mostra os dois para
+ * você decidir. Nunca repete a gravação sozinho.
  */
 export function NotesPanel({ sessionId, notes, revision, canEdit }: { sessionId: string; notes: string | null; revision: number; canEdit: boolean }) {
   const { notify } = useToast();
@@ -21,6 +25,7 @@ export function NotesPanel({ sessionId, notes, revision, canEdit }: { sessionId:
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
   const [conflict, setConflict] = useState<string | null>(null);
+  const [conflictSource, setConflictSource] = useState<"other" | "unknown">("other");
 
   if (!canEdit) {
     return saved.notes
@@ -31,27 +36,43 @@ export function NotesPanel({ sessionId, notes, revision, canEdit }: { sessionId:
   const save = async (text: string) => {
     setSaving(true);
     setError("");
+    const result = await sendHistoryMutation(`/api/admin/session-history/${sessionId}/notes`, "PUT",
+      { expectedRevision: saved.revision, notes: text.trim() ? text : null }, "revision");
+    if (result.kind === "ok") {
+      setSaved({ notes: text.trim(), revision: result.body.revision as number });
+      setDraft(text.trim());
+      setConflict(null);
+      notify({ title: text.trim() ? "Observação salva" : "Observação apagada", description: result.body.changed ? undefined : "Nada mudou." });
+      setSaving(false);
+      return;
+    }
+    if (result.kind === "refused") {
+      const state = result.body.state as HistoryWriteState | undefined;
+      if (result.status === 409 && state) {
+        setConflict(state.adminNotes ?? "");
+        setConflictSource("other");
+        setSaved((current) => ({ ...current, revision: state.revisions.notes }));
+      }
+      setError(typeof result.body.message === "string" ? result.body.message : "Não foi possível salvar a observação.");
+      setSaving(false);
+      return;
+    }
+    setError(UNKNOWN_RESULT_MESSAGE);
     try {
-      const response = await fetch(`/api/admin/session-history/${sessionId}/notes`, {
-        method: "PUT",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({ expectedRevision: saved.revision, notes: text.trim() ? text : null }),
-      });
-      const payload = await response.json().catch(() => ({})) as { revision?: number; changed?: boolean; message?: string; state?: HistoryWriteState };
-      if (response.ok && typeof payload.revision === "number") {
-        setSaved({ notes: text.trim(), revision: payload.revision });
-        setDraft(text.trim());
-        setConflict(null);
-        notify({ title: text.trim() ? "Observação salva" : "Observação apagada", description: payload.changed ? undefined : "Nada mudou." });
-        return;
+      const response = await fetch(`/api/admin/session-history/${sessionId}/state`, { cache: "no-store" });
+      const payload = await response.json() as { state?: HistoryWriteState };
+      if (!response.ok || !payload.state) throw new Error();
+      const current = payload.state.adminNotes ?? "";
+      setSaved({ notes: current, revision: payload.state.revisions.notes });
+      if (current === text.trim()) {
+        setDraft(current);
+        setError(`${UNKNOWN_RESULT_MESSAGE} O texto atual da turma já é igual ao seu.`);
+      } else {
+        setConflict(current);
+        setConflictSource("unknown");
       }
-      if (response.status === 409 && payload.state) {
-        setConflict(payload.state.adminNotes ?? "");
-        setSaved((current) => ({ ...current, revision: payload.state!.revisions.notes }));
-      }
-      setError(payload.message ?? "Não foi possível salvar a observação.");
     } catch {
-      setError("Sem conexão com o servidor. Nada foi salvo; tente de novo.");
+      // Sem como conferir: o botão continua disponível, com a revisão antiga (repetição vira conflito, nunca duplicidade).
     } finally {
       setSaving(false);
     }
@@ -76,7 +97,8 @@ export function NotesPanel({ sessionId, notes, revision, canEdit }: { sessionId:
       </div>
       {conflict !== null ? (
         <div className="mt-3 rounded-2xl border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900" role="alert" data-history-conflict>
-          <p className="font-semibold">Texto atual, salvo por outro administrador:</p>
+          {conflictSource === "unknown" ? <p className="mb-2 text-xs">{UNKNOWN_RESULT_MESSAGE}</p> : null}
+          <p className="font-semibold">{conflictSource === "unknown" ? "Texto atual da turma, consultado agora:" : "Texto atual, salvo por outro administrador:"}</p>
           <p className="mt-1 whitespace-pre-wrap">{conflict || "(vazio)"}</p>
           <div className="mt-3 flex flex-wrap gap-2">
             <Button type="button" size="sm" variant="outline" onClick={() => { setDraft(conflict); setSaved((current) => ({ ...current, notes: conflict })); setConflict(null); setError(""); }}>Usar o texto atual</Button>

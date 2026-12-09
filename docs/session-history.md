@@ -734,19 +734,58 @@ Todas as respostas são `no-store`.
   instrutores, busca (a partir de 7 opções) e papel opcional ("Responsável" ou
   "Apoio").
 - A lista vem de `admin_session_history_eligible_instructors`, carregada uma
-  vez por página.
+  vez por página. **Elegibilidade (contrato da F1, conferido no SQL e em
+  teste por papel):**
+  - podem receber **novo** vínculo: `is_active and role in ('ADMIN', 'INSTRUCTOR')`.
+    ADMIN ativo (Rudah, Marcelo) pode ser instrutor de uma turma;
+  - OPERATOR e qualquer conta desativada não recebem novo vínculo. O banco
+    recusa com `INSTRUCTOR_NOT_ELIGIBLE`, mesmo que o pedido seja forçado;
+  - vínculos já existentes são preservados quando a pessoa é desativada ou muda
+    de papel: continuam na turma, marcados, e podem ser mantidos;
+  - só ADMIN ativo edita os vínculos (`is_active_owner_admin`).
 - **Remover exige motivo**, de 3 a 500 caracteres. A remoção é lógica: a F1
   guarda quem saiu, quando, por quem e por quê.
 - Instrutor desativado continua vinculado e aparece marcado como
   "desativado". Ele pode ser mantido, mas não pode ser incluído de novo.
-- Depois de salvar, a linha e os indicadores do recorte se atualizam no lugar,
-  sem nova consulta e sem trocar de página. Os filtros e a página continuam os
-  mesmos. Se a turma deixa de pertencer ao recorte (por exemplo, quando o filtro
-  "sem instrutor" está ligado), ela sai da lista com o aviso "saiu do recorte".
-  A navegação por documento do PR #95 continua valendo.
-- **Conflito de revisão** acontece quando outra pessoa salvou antes. A tela
-  mostra quem está vinculado agora e mantém a escolha de quem estava editando
-  para revisar. Nada é sobrescrito sem aviso.
+- **Depois de salvar, a listagem é relida do banco na mesma URL** (recarga de
+  documento, `location.reload()`):
+  - o banco é a única referência. Total, páginas, linhas e indicadores vêm de
+    uma única chamada de `admin_session_history_list`, a mesma da F2. Não há
+    conta no navegador nem consulta por linha;
+  - filtros e página são os da URL. A turma que saiu do recorte some, as
+    seguintes sobem e a página não fica vazia enquanto houver turmas depois
+    dela. Se a página deixou de existir (por exemplo, ao editar a última turma
+    da última página), o servidor mostra "Esta página não tem mais turmas" com
+    "Ir para a última página";
+  - documento, e não `router.refresh()`, pelo mesmo motivo do PR #95: a
+    navegação do Next na mesma rota do histórico travava;
+  - o aviso do que foi salvo e a posição de rolagem atravessam a recarga em
+    `sessionStorage`, só na mesma URL e por até 15 segundos.
+
+  A alternativa considerada, uma rota JSON que devolvesse o recorte para
+  atualizar a tela sem recarregar, duplicaria no navegador a renderização dos
+  estados vazio e de página além da última, que hoje é feita uma vez só no
+  servidor.
+- **Conflito de revisão** acontece quando outra pessoa salvou antes:
+  - o editor **continua aberto** e mostra quem está vinculado agora, com a
+    revisão nova;
+  - o rascunho fica marcado e nada é gravado;
+  - a pessoa decide: salva de novo, o que exige motivo se isso remover quem a
+    outra pessoa vinculou, ou usa "Usar a lista atual";
+  - a listagem não muda durante o conflito. Só quando o editor é fechado ou
+    salvo é que ela é relida, e aí a turma pode sair do recorte.
+- **Resultado desconhecido** é quando a rede cai, a resposta não chega ou vem
+  5xx/408. Nesse caso:
+  - a tela mostra "Não foi possível confirmar o resultado da operação. Confira o
+    estado atual da turma antes de tentar novamente.";
+  - em seguida consulta `/state` e mostra quem está vinculado agora (por
+    exemplo, "o estado atual já corresponde à sua escolha");
+  - nada é repetido automaticamente;
+  - a revisão antiga protege contra duplicidade: se a gravação tiver entrado,
+    repetir com ela dá conflito.
+
+  Só uma recusa explícita (4xx) permite dizer "nada foi gravado". A mesma regra
+  vale para validação, revisão e observações (`classifyMutationResponse`).
 
 ### Página de detalhe
 
@@ -768,11 +807,23 @@ Todas as respostas são `no-store`.
 
 - O telefone é normalizado para exibição e cópia no formato internacional
   (`+5561999990000`), sem duplicar o código do país.
-- Número brasileiro: DDD válido, celular com 9 dígitos começando por 9 ou fixo
-  com 8 dígitos começando de 2 a 5.
+- Número brasileiro: DDD da lista da ANATEL (67 códigos), celular com 9
+  dígitos começando por 9 ou fixo com 8 dígitos começando de 2 a 5.
 - Número estrangeiro só é reconhecido com `+` ou `00` explícito. Um número sem
   prefixo que não forma um brasileiro válido **não** ganha `+55`: aparece como
-  "telefone inválido — sem link".
+  "formato não reconhecido — sem link", com o texto gravado visível para
+  leitura manual. O número estrangeiro aparece com o selo "internacional".
+- Limitação: sem `+`, um número estrangeiro que por acaso forme um brasileiro
+  válido (DDD existente e tamanho certo) é lido como brasileiro. As reservas
+  atuais gravam sempre `+55…`, então isso só afeta registros antigos digitados à
+  mão.
+- **Formato não é existência:** o sistema confere só o formato. Ele não sabe se
+  o número existe, se é da pessoa ou se tem WhatsApp, e o botão diz isso no
+  texto de ajuda.
+- No celular, o número aparece inteiro (sem corte), com copiar e WhatsApp
+  abaixo dele.
+- OPERATOR vê nome e telefone completos, copia e abre o WhatsApp. Não consegue
+  nenhuma escrita: 403 nas rotas e `ADMIN_FORBIDDEN` direto no banco.
 - Sem telefone, a tela mostra "Telefone não informado".
 - O botão do WhatsApp abre
   `https://wa.me/<dígitos>?text=Olá%2C%20tudo%20bem%3F%20Aqui%20é%20da%20Alma%20Azul%20Academy!%20🌊`
@@ -795,7 +846,18 @@ Todas as respostas são `no-store`.
      um check-in feito agora), nada é gravado: a tela mostra os novos números
      ("era X") e pede uma nova confirmação.
    - Se outra pessoa validou antes (`SESSION_OUTCOME_CHANGED`), a tela mostra a
-     situação atual.
+     situação e a revisão atuais e volta à escolha. A escolha é mantida quando
+     ainda faz sentido; com a turma já validada, passa a exigir motivo de
+     revisão.
+   - Nos dois casos, a resposta traz o estado inteiro (números, impressão
+     digital, evidências contrárias, status comercial, situação, revisão e
+     "mudou desde a validação"). A tela troca tudo de uma vez
+     (`outcomeAfterChange`), recalcula os avisos só com esse estado e desfaz a
+     confirmação. "Realizada" numa turma que passou a cancelada é desfeita.
+   - Resultado desconhecido: a tela consulta o estado. Se a revisão da situação
+     mudou, avisa que a gravação provavelmente entrou e pede para recarregar. Se
+     não mudou, mostra os números atuais para uma nova confirmação. Nunca grava
+     sozinha.
 5. **Revisar** uma validação exige motivo. Toda versão continua guardada; nenhuma
    fotografia é apagada.
 
@@ -814,24 +876,35 @@ e quando. Também aparecem:
 - Para limpar, basta salvar o texto vazio.
 - Em caso de conflito, a pessoa escolhe entre "Usar o texto atual" e "Manter o
   meu e salvar".
+- Resultado desconhecido: a tela consulta o texto atual. Se for igual ao seu,
+  avisa; se for diferente, mostra os dois para você decidir.
 
 ### Linha do tempo
 
 - Vem das últimas 100 entradas de auditoria que a RPC devolve. A tela avisa
   quando o limite é atingido.
-- Mudanças de instrutores feitas no mesmo instante e pela mesma pessoa formam
-  **uma** operação; o banco grava uma linha por instrutor.
+- A auditoria da F1 não guarda identificador de operação nas edições avulsas
+  de instrutores. Só existem o instante da transação, o **nome** do autor e, nos
+  lotes, o `batchId`. Por isso:
+  - "mesma operação em lote" aparece só quando os eventos têm o mesmo `batchId`;
+  - eventos avulsos no mesmo instante ficam juntos visualmente, com o texto
+    "registrados no mesmo instante (a auditoria não identifica se foram uma
+    única operação)";
+  - o nome do autor não entra no agrupamento, porque nomes iguais não são
+    necessariamente a mesma pessoa. Quando os nomes diferem, cada evento mostra
+    o seu.
 - A tela não inventa ordem. Operações com o mesmo horário aparecem marcadas
   como simultâneas. A sequência só é mostrada quando o próprio dado a traz
   (revisão das observações ou versão da fotografia).
 
 ### Limitações (contratos da F1)
 
-- A lista de elegíveis traz toda a equipe ativa com acesso ao painel, ADMIN e
-  OPERATOR incluídos, e não só quem tem papel INSTRUCTOR. É o contrato da F1 e
-  não foi alterado.
-- As mudanças de instrutores não guardam revisão por evento. Por isso o
-  agrupamento usa o instante da transação e a pessoa que fez a mudança.
+- Na primeira entrega da F3, este documento dizia que a lista de elegíveis
+  incluía OPERATOR. **Estava errado:** o SQL da F1 filtra `role in ('ADMIN',
+  'INSTRUCTOR')`, e o teste por papel confirma isso.
+- As mudanças de instrutores não guardam revisão nem identificador de operação
+  por evento (fora dos lotes). A linha do tempo não afirma que são a mesma
+  operação.
 - A auditoria devolvida tem no máximo 100 entradas.
 
 Nenhuma dessas limitações exige mudança no banco para a F3.
@@ -880,40 +953,75 @@ Não há migration. Para publicar:
 Rollback: apagar as flags e publicar de novo. As gravações já feitas continuam
 no banco.
 
-### Proposta de backup (não aplicada)
+### Proposta de backup (não aplicada — decisão separada antes de ligar a escrita)
 
-As escritas da F3 são dados operacionais novos (vínculos, validações,
-observações) que não existem em nenhum outro lugar. Hoje o projeto está no plano
-**Free** do Supabase, que **não** tem backup gerenciado acessível.
+As escritas da F3 criam dados operacionais que não existem em nenhum outro lugar
+(vínculos, validações com fotografia, observações). O projeto está no plano
+**Free**, que não tem backup automático: a documentação do Supabase recomenda
+que projetos Free exportem os dados regularmente com `supabase db dump` e
+guardem cópias fora da plataforma. Nada abaixo foi executado. Não houve
+exportação, automação, segredo criado nem mudança no Supabase.
 
-| | A — backup lógico próprio | B — Supabase Pro |
+#### Opção A — backup lógico próprio
+
+| Item | Proposta |
+| --- | --- |
+| Viabilidade no Free | Sim: é o caminho que o próprio Supabase indica para o Free. |
+| Conexão | **Session pooler** (`aws-…pooler.supabase.com:5432`, usuário `postgres.<ref>`), que é IPv4 e funciona a partir do GitHub Actions sem o add-on de IPv4. A senha é a do banco, guardada só como segredo. |
+| Ferramenta | **Supabase CLI** (`supabase db dump`), que roda `pg_dump` excluindo os schemas gerenciados pelo Supabase. Um `pg_dump` cru traz internos da plataforma e dá erro de permissão na restauração. São três arquivos por execução: `--role-only`, o schema (padrão) e `--data-only`. |
+| Escopo | Schema `public` inteiro (estrutura e dados), porque as tabelas do histórico dependem de `sessions`, `experiences` e `bases`, de `reservations`/`check-ins` (os números das fotografias), de `admin_users` e de `admin_audit_log` (a trilha). Também os dados de `auth.users`, que as FKs de `admin_users` exigem; um dump só das quatro tabelas do histórico **não** se restaura sozinho. Ficam fora o Storage (arquivos) e os segredos do Vault, que são outro escopo. |
+| Frequência | Diária, de madrugada (BRT), e também manual antes de cada migration. |
+| Retenção | 30 diários, mais 12 mensais (o do dia 1). |
+| Armazenamento externo | Bucket privado fora do Supabase e fora do GitHub: Cloudflare R2 ou Backblaze B2. Credencial só de escrita para o workflow; a exclusão por retenção fica numa regra de ciclo de vida do bucket. |
+| Criptografia | Os arquivos são cifrados com `age` **dentro** do runner, antes de sair, usando só a chave pública. A chave privada fica fora do GitHub (gerenciador de senhas do Rudah, mais uma cópia offline). O provedor do bucket nunca vê dado em claro. Isso importa porque o dump contém nomes, telefones e e-mails de clientes e da equipe. |
+| Segredos | GitHub Actions: `SUPABASE_DB_URL` (session pooler), credencial do bucket só de escrita e chave pública `age`. Nada no repositório, nada em log (`set +x`, sem `echo`). Rotacionar a senha do banco se o workflow for desativado. |
+| Custo | Perto de US$ 0/mês: alguns MB por dia cabem no gratuito do R2/B2 e nos minutos do Actions. |
+| Monitoramento | O workflow falha alto: o e-mail de falha do GitHub vai para a conta da Alma Azul. Um passo confere tamanho mínimo e contagem de linhas das tabelas-chave, comparando com a execução anterior. Uma verificação semanal confirma que o arquivo mais recente tem menos de 26 h. Falha 2 dias seguidos vira alerta para decidir. |
+| RPO | Até 24 h de perda; menos se houver dump manual antes de mudanças grandes. |
+| RTO estimado | 1–3 h para ter o banco de volta num projeto novo (baixar, decifrar, restaurar papéis, schema e dados, conferir e apontar as variáveis). Não inclui DNS nem Storage. |
+
+**Restauração (procedimento):**
+
+1. Baixar o trio mais recente e decifrar com a chave privada.
+2. Num Postgres **descartável** (local ou de CI, nunca a produção), restaurar na
+   ordem papéis → schema → dados com `psql --single-transaction`, gatilhos de
+   replicação desligados nos dados, como na documentação do Supabase.
+3. Rodar o postcheck da F1 e comparar as contagens de `sessions`,
+   `reservations`, `admin_users`, `admin_audit_log` e das quatro tabelas do
+   histórico com o relatório gravado no backup.
+4. Só depois, se for um desastre real, restaurar num projeto Supabase novo.
+
+**Recuperabilidade se prova restaurando**, não pela existência do arquivo.
+Proposta: um teste de restauração mensal automatizado no CI, em Postgres
+descartável, com o último backup. Ele registra data, tamanho, contagens e
+resultado do postcheck. Um backup que não passou nesse teste não conta como
+backup.
+
+#### Opção B — Supabase Pro
+
+| | A — lógico próprio | B — Pro |
 | --- | --- | --- |
-| Como | `pg_dump` diário (GitHub Actions agendado) com a connection string em secret, arquivo cifrado com `age`/GPG antes de sair do runner, guardado em bucket privado (por exemplo Cloudflare R2 ou Backblaze B2) | Backups diários gerenciados pelo Supabase |
-| Custo | ~US$ 0–1/mês (armazenamento de poucos MB) | US$ 25/mês por organização; PITR é add-on pago à parte (valor maior, exige compute acima do mínimo) |
-| Retenção | definida por nós (ex.: 30 diários + 12 mensais) | 7 dias no Pro; PITR com janela contratada |
-| Criptografia | cifrado no runner; chave privada só fora do GitHub | em repouso pelo provedor |
-| Granularidade | até 24 h de perda | 24 h (diário) ou segundos (PITR) |
-| Risco | depende de manter o workflow; a senha do banco vira secret do GitHub | depende de um único provedor; restauração pelo painel |
+| Custo | ~US$ 0 | US$ 25/mês (inclui US$ 10 de crédito de compute); PITR é add-on de ~US$ 100/mês por 7 dias de janela, fora do teto de gastos |
+| Retenção | 30 diários e 12 mensais (definida por nós) | 7 dias de backups diários; PITR conforme contratado |
+| RPO | 24 h | 24 h (diário) ou segundos (PITR) |
+| RTO | 1–3 h, manual | Restauração pelo painel, no mesmo projeto (sobrescreve o estado atual) |
+| Onde fica | Fora do Supabase (protege contra perda da conta ou do projeto) | Dentro do Supabase |
+| Criptografia | Chave nossa, antes de sair | Do provedor, em repouso |
+| Limitações | Depende de manter o workflow e testar a restauração; a senha do banco vira segredo do Actions | Não protege contra perda da conta; 7 dias é pouco para erro descoberto tarde; download dos backups físicos tem restrições |
 
-**Recomendação:** começar pela **A** antes de ligar a escrita. O custo é quase
-zero, a retenção é longa e a cópia fica fora do provedor. Se o volume
-operacional crescer, considerar a **B** depois. As duas não se excluem.
+**Recomendação:** a **A** antes de ligar a escrita da F3, com o primeiro teste
+de restauração aprovado. Reavaliar a **B** (talvez com PITR) se o volume
+operacional crescer. As duas se complementam. Os preços foram consultados em
+09/12/2026 e devem ser conferidos na
+[página de preços do Supabase](https://supabase.com/pricing) no dia da decisão.
 
-Qualquer opção só vale com **teste de restauração**: restaurar mensalmente o
-último arquivo em um Postgres descartável (local ou CI), rodar o postcheck da F1
-e conferir as contagens das quatro tabelas do histórico, registrando data e
-resultado.
+Fontes:
 
-Procedimento proposto para a A, que precisa de autorização:
-
-1. criar o bucket e a chave `age`;
-2. guardar a connection string e a chave pública como secrets;
-3. criar o workflow com `pg_dump --format=custom` e `age -r`;
-4. fazer a primeira restauração de teste.
-
-Nada disso foi configurado: nenhum upgrade, nenhuma exportação de dado real e
-nenhum serviço novo. Os preços devem ser conferidos na página oficial no dia da
-decisão.
+- [Backups do Supabase](https://supabase.com/docs/guides/platform/backups)
+- [Backups automatizados com GitHub Actions](https://supabase.com/docs/guides/deployment/ci/backups)
+- [Conexões e pooler](https://supabase.com/docs/guides/database/connecting-to-postgres)
+- [Uso do PITR](https://supabase.com/docs/guides/platform/manage-your-usage/point-in-time-recovery)
+- [Restauração fora da plataforma](https://supabase.com/docs/guides/self-hosting/restore-from-platform)
 
 ## Rollback
 

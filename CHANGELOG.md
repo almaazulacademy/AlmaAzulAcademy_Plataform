@@ -25,6 +25,16 @@
 - Atrás de `SESSION_HISTORY_DETAIL_ENABLED` e `SESSION_HISTORY_WRITE_ENABLED`,
   desligadas e dependentes de `SESSION_HISTORY_ADMIN_ENABLED`. Sem elas, há 404
   e nenhum botão novo aparece.
+- Revisão do PR #96:
+  - depois de editar instrutores, a listagem é relida do banco na mesma URL
+    (totais, páginas e indicadores do banco, sem conta no navegador);
+  - num conflito, o editor continua aberto com o rascunho;
+  - quando o resultado de uma gravação é desconhecido, a tela não afirma nada,
+    consulta o estado e não repete a gravação;
+  - a validação usa só o estado novo depois de uma mudança;
+  - a linha do tempo só fala em "mesma operação" com `batchId`;
+  - DDDs conferidos pela lista da ANATEL;
+  - o documento corrigiu a afirmação errada de que OPERATOR era elegível.
 - Proposta de backup (lógico × Supabase Pro) documentada; nada foi configurado.
   Detalhes em [docs/session-history.md](docs/session-history.md#detalhamento-e-gestão-f3).
 

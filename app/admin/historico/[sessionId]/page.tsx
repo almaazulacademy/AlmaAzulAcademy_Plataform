@@ -291,12 +291,13 @@ export default async function AdminHistoryDetailPage({ params, searchParams }: {
                 <p className="text-xs text-ink/50">
                   {formatSessionDateTime(group.createdAt)}{group.actorName ? ` · ${group.actorName}` : ""}
                   {group.sequence ? ` · ${group.sequence}` : ""}
-                  {group.sameOperation ? " · mesma operação" : ""}
+                  {group.relation === "BATCH" ? " · mesma operação em lote" : ""}
+                  {group.relation === "SAME_INSTANT" ? " · registrados no mesmo instante (a auditoria não identifica se foram uma única operação)" : ""}
                   {group.simultaneous ? " · registrado no mesmo instante que outra alteração (ordem entre elas não determinada)" : ""}
                 </p>
                 <ul className="mt-1 space-y-0.5 text-sm text-ink/80">
                   {group.events.map((event, index) => (
-                    <li key={index}><span className="font-medium">{event.label}</span>{event.detail ? `: ${event.detail}` : ""}{event.reason ? <span className="text-ink/55"> — motivo: {event.reason}</span> : null}</li>
+                    <li key={index}>{group.actorName === null && event.actorName ? <span className="text-ink/55">{event.actorName} · </span> : null}<span className="font-medium">{event.label}</span>{event.detail ? `: ${event.detail}` : ""}{event.reason ? <span className="text-ink/55"> — motivo: {event.reason}</span> : null}</li>
                   ))}
                 </ul>
               </li>

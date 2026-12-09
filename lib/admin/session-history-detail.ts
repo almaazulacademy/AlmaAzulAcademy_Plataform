@@ -13,7 +13,7 @@
  *   atualização local da listagem depois de editar instrutores.
  */
 
-import type { HistoryInstructor, HistoryKpis, HistoryRow, HistorySituation } from "./session-history.ts";
+import type { HistoryInstructor, HistorySituation } from "./session-history.ts";
 import { HISTORY_SITUATIONS, SESSION_HISTORY_PATH } from "./session-history.ts";
 
 export const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
@@ -594,14 +594,22 @@ export type TimelineEvent = {
   label: string;
   detail: string | null;
   reason: string | null;
+  actorName: string | null;
 };
 
 export type TimelineGroup = {
   key: string;
   createdAt: string;
+  /** Autor comum a todos os eventos do grupo; null quando os nomes diferem (cada evento traz o seu). */
   actorName: string | null;
-  /** Mesma transação (mesmo instante do banco, mesmo autor, mesmo tipo): uma operação só. */
-  sameOperation: boolean;
+  /**
+   * Como os eventos do grupo se relacionam:
+   * - `SINGLE`: um evento só;
+   * - `BATCH`: mesmo `batchId` gravado pelo banco — operação comprovadamente única;
+   * - `SAME_INSTANT`: mesmo instante do banco, sem identificador de operação.
+   *   Provavelmente a mesma gravação, mas a auditoria da F1 não permite afirmar.
+   */
+  relation: "SINGLE" | "BATCH" | "SAME_INSTANT";
   /** Sequência conhecida pelas revisões, quando o banco a registrou. */
   sequence: string | null;
   events: TimelineEvent[];
@@ -644,7 +652,7 @@ export function timelineEventFor(entry: DetailAuditEntry, names: Map<string, str
     default:
       detail = null;
   }
-  return { action: entry.action, label: ACTION_LABELS[entry.action] ?? "Alteração da turma", detail, reason: entry.reason };
+  return { action: entry.action, label: ACTION_LABELS[entry.action] ?? "Alteração da turma", detail, reason: entry.reason, actorName: entry.actorName };
 }
 
 function sequenceOf(entry: DetailAuditEntry) {
@@ -655,33 +663,50 @@ function sequenceOf(entry: DetailAuditEntry) {
 }
 
 /**
- * Agrupa a auditoria (já limitada a 100 entradas pela RPC) em operações.
+ * Organiza a auditoria (já limitada a 100 entradas pela RPC) para a linha do tempo.
  *
- * - O instante do banco é o da transação (`now()`): vínculos, remoções e trocas
- *   de papel gravados na mesma chamada têm o mesmo instante e o mesmo autor e
- *   viram um grupo só — é a única identificação confiável de "mesma operação"
- *   que a auditoria da F1 oferece (os eventos de instrutor não guardam a
- *   revisão).
- * - Grupos diferentes com o mesmo instante ficam marcados como simultâneos: a
- *   ordem entre eles não é conhecida e a tela não a inventa.
- * - Observações e validações mostram a revisão/versão, que é a sequência real
+ * A auditoria da F1 não guarda identificador de operação nas edições avulsas
+ * de instrutores: só o instante da transação (`now()`), o nome do autor e, nos
+ * lotes, o `batchId`. Por isso:
+ *
+ * - eventos de instrutor com o mesmo `batchId` formam uma operação comprovada
+ *   (`BATCH`);
+ * - eventos de instrutor sem `batchId` no mesmo instante ficam juntos só
+ *   visualmente (`SAME_INSTANT`) — a tela diz "registrados no mesmo instante",
+ *   nunca "mesma operação". O nome do autor não entra na chave: nomes iguais não
+ *   são necessariamente a mesma pessoa, e nomes diferentes aparecem por evento;
+ * - grupos diferentes com o mesmo instante ficam marcados como simultâneos: a
+ *   ordem entre eles não é conhecida e a tela não a inventa;
+ * - observações e validações mostram a revisão/versão, que é a sequência real
  *   delas.
  */
 export function buildTimeline(audit: DetailAuditEntry[], names: Map<string, string>, reasonLabels: Record<string, string>): TimelineGroup[] {
   const groups: TimelineGroup[] = [];
   const byKey = new Map<string, TimelineGroup>();
+  const batches = new Map<TimelineGroup, Set<string | null>>();
   for (const entry of audit) {
-    const family = INSTRUCTOR_ACTIONS.has(entry.action) ? "INSTRUCTORS" : entry.action;
-    const groupable = family === "INSTRUCTORS";
-    const key = groupable ? `${entry.createdAt}|${entry.actorName ?? ""}|${family}` : `${entry.createdAt}|${entry.actorName ?? ""}|${entry.action}|${groups.length}`;
+    const instructors = INSTRUCTOR_ACTIONS.has(entry.action);
+    const batchId = typeof entry.metadata.batchId === "string" ? entry.metadata.batchId : null;
+    const instant = Date.parse(entry.createdAt).toString();
+    const key = instructors
+      ? (batchId ? `batch|${batchId}` : `instant|${instant}|INSTRUCTORS`)
+      : `single|${instant}|${entry.action}|${groups.length}`;
     let group = byKey.get(key);
     if (!group) {
-      group = { key, createdAt: entry.createdAt, actorName: entry.actorName, sameOperation: false, sequence: sequenceOf(entry), events: [], simultaneous: false };
+      group = { key, createdAt: entry.createdAt, actorName: entry.actorName, relation: "SINGLE", sequence: sequenceOf(entry), events: [], simultaneous: false };
       byKey.set(key, group);
+      batches.set(group, new Set());
       groups.push(group);
     }
     group.events.push(timelineEventFor(entry, names, reasonLabels));
-    group.sameOperation = group.events.length > 1;
+    batches.get(group)!.add(batchId);
+    if (group.actorName !== entry.actorName) group.actorName = null;
+  }
+  for (const group of groups) {
+    if (group.events.length < 2) continue;
+    const ids = batches.get(group)!;
+    group.relation = ids.size === 1 && !ids.has(null) ? "BATCH" : "SAME_INSTANT";
+    if (group.events.some((event) => event.actorName !== group.events[0].actorName)) group.actorName = null;
   }
   const instants = new Map<string, number>();
   for (const group of groups) instants.set(Date.parse(group.createdAt).toString(), (instants.get(Date.parse(group.createdAt).toString()) ?? 0) + 1);
@@ -734,6 +759,11 @@ export type HistoryWriteState = {
   outcome: "HELD" | "NOT_HELD" | null;
   notHeldReason: string | null;
   adminNotes: string | null;
+  /** Status comercial da turma (OPEN, CLOSED, CANCELLED…) — muda os avisos da validação. */
+  sessionStatus: string;
+  /** Contagens das evidências contrárias (sem dado de cliente). */
+  evidence: HistoryDetail["evidence"];
+  dataChangedSinceValidation: boolean;
   live: Omit<DetailLive, "reservationsFull" | "reservationsPartial" | "reservationsAbsent" | "reservationsWithoutInfo"> & Pick<DetailLive, "reservationsAbsent" | "reservationsWithoutInfo">;
 };
 
@@ -745,6 +775,9 @@ export function historyWriteState(detail: HistoryDetail): HistoryWriteState {
     outcome: detail.record.outcome,
     notHeldReason: detail.record.notHeldReason,
     adminNotes: detail.record.adminNotes,
+    sessionStatus: detail.session.sessionStatus,
+    evidence: { ...detail.evidence },
+    dataChangedSinceValidation: detail.dataChangedSinceValidation,
     live: {
       capacity: detail.live.capacity,
       confirmedReservations: detail.live.confirmedReservations,
@@ -780,45 +813,132 @@ export function instructorChanges(current: HistoryInstructor[], desired: { userI
   };
 }
 
-export type ListingFilterContext = { withoutInstructor: boolean; instructorId: string | null };
+// --- Releitura da listagem depois de uma edição ---------------------------------------
 
-/** A turma, com os instrutores novos, continua no recorte filtrado? */
-export function rowStillMatches(instructors: HistoryInstructor[], filter: ListingFilterContext) {
-  if (filter.withoutInstructor && instructors.length > 0) return false;
-  if (filter.instructorId && !instructors.some((item) => item.userId === filter.instructorId)) return false;
-  return true;
+/**
+ * Depois de uma edição, a listagem é relida do banco na mesma URL (recarga de
+ * documento). Este bilhete atravessa a recarga em `sessionStorage` com o aviso
+ * e a rolagem — e só vale para a mesma URL, por pouco tempo, para nunca
+ * aparecer numa visita posterior.
+ */
+export const HISTORY_REFRESH_KEY = "alma-azul:historico:releitura";
+export const HISTORY_REFRESH_MAX_AGE_MS = 15_000;
+
+export type HistoryRefreshNote = { url: string; message: string | null; scrollY: number; at: number };
+
+export function readHistoryRefresh(raw: string | null, currentUrl: string, now: number): HistoryRefreshNote | null {
+  if (!raw) return null;
+  let value: unknown;
+  try {
+    value = JSON.parse(raw);
+  } catch {
+    return null;
+  }
+  const note = plainObject(value);
+  if (!note || note.url !== currentUrl || typeof note.at !== "number" || now - note.at < 0 || now - note.at > HISTORY_REFRESH_MAX_AGE_MS) return null;
+  const message = typeof note.message === "string" && note.message.length <= 400 ? note.message : null;
+  const scrollY = typeof note.scrollY === "number" && Number.isFinite(note.scrollY) && note.scrollY >= 0 ? note.scrollY : 0;
+  return { url: currentUrl, message, scrollY, at: note.at };
 }
 
-function occupancy(confirmed: number, capacity: number) {
-  return capacity === 0 ? null : Math.round((1000 * confirmed) / capacity) / 10;
+// --- Resultado das escritas visto do navegador ------------------------------------------
+
+export const UNKNOWN_RESULT_MESSAGE =
+  "Não foi possível confirmar o resultado da operação. Confira o estado atual da turma antes de tentar novamente.";
+
+export type MutationResponse =
+  | { kind: "ok"; body: Record<string, unknown> }
+  /** O servidor respondeu e recusou: nada foi gravado (a RPC desfaz tudo na recusa). */
+  | { kind: "refused"; status: number; body: Record<string, unknown> }
+  /** Sem resposta confiável: a gravação pode ter sido confirmada antes da queda. */
+  | { kind: "unknown" };
+
+/**
+ * Classifica a resposta de uma escrita. `status` null = a requisição falhou
+ * (sem rede, conexão cortada, resposta que não chegou).
+ *
+ * Só uma recusa explícita (4xx) permite dizer "nada foi gravado". Falha de
+ * rede, 5xx (inclusive 502/504 de borda, que podem vir depois do commit), 408
+ * e 2xx sem o corpo esperado são **desconhecidos**: a tela não afirma nada,
+ * consulta o estado atual e nunca repete a gravação sozinha. A revisão e a
+ * impressão digital antigas continuam valendo — se a gravação tiver sido
+ * confirmada, uma repetição manual com elas é recusada como conflito, sem
+ * duplicar vínculo, fotografia ou observação.
+ */
+export function classifyMutationResponse(status: number | null, body: unknown, expectedKey: string): MutationResponse {
+  const json = plainObject(body);
+  if (status === null || status >= 500 || status === 408) return { kind: "unknown" };
+  if (status >= 200 && status < 300) return json && expectedKey in json ? { kind: "ok", body: json } : { kind: "unknown" };
+  if (status >= 400) return { kind: "refused", status, body: json ?? {} };
+  return { kind: "unknown" };
+}
+
+/** fetch + classificação, sem nunca repetir a requisição. */
+export async function sendHistoryMutation(url: string, method: "PUT" | "POST", payload: unknown, expectedKey: string, send: typeof fetch = fetch): Promise<MutationResponse> {
+  let response: Response;
+  try {
+    response = await send(url, { method, headers: { "content-type": "application/json" }, body: JSON.stringify(payload), cache: "no-store" });
+  } catch {
+    return { kind: "unknown" };
+  }
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch {
+    body = null;
+  }
+  return classifyMutationResponse(response.status, body, expectedKey);
+}
+
+// --- Validação: o que a tela mostra depois de uma recusa por mudança ---------------------
+
+/** Tudo de que a validação depende, numa peça só — trocada inteira quando o banco devolve estado novo. */
+export type OutcomeView = {
+  live: HistoryWriteState["live"];
+  evidence: HistoryWriteState["evidence"];
+  sessionStatus: string;
+  outcome: "HELD" | "NOT_HELD" | null;
+  notHeldReason: string | null;
+  revision: number;
+  dataChangedSinceValidation: boolean;
+};
+
+export function outcomeViewFromState(state: HistoryWriteState): OutcomeView {
+  return {
+    live: { ...state.live },
+    evidence: { ...state.evidence },
+    sessionStatus: state.sessionStatus,
+    outcome: state.outcome,
+    notHeldReason: state.notHeldReason,
+    revision: state.revisions.outcome,
+    dataChangedSinceValidation: state.dataChangedSinceValidation,
+  };
 }
 
 /**
- * Indicadores depois de editar os instrutores de uma linha, sem consultar o
- * banco de novo. Instrutores só mexem em "sem instrutor" e, quando a linha sai
- * do recorte (filtro "sem instrutor" ou por instrutor), em todos os números
- * dela — que são subtraídos exatamente como o banco os somou.
+ * Depois de `SESSION_DATA_CHANGED` ou `SESSION_OUTCOME_CHANGED`, a tela passa a
+ * usar **só** o estado novo devolvido pelo banco (números, impressão digital,
+ * evidências, status comercial, situação e revisão) — nenhum aviso é calculado
+ * com o que foi lido antes. A confirmação sempre é desfeita.
+ *
+ * - Só números mudaram (mesma revisão da situação): continua na conferência,
+ *   com a mesma escolha, e pede a confirmação de novo.
+ * - A situação mudou (outra pessoa validou/revisou) ou a turma foi cancelada
+ *   com "Realizada" escolhida: volta à escolha. A escolha é mantida quando ainda
+ *   faz sentido; "Realizada" numa turma cancelada é desfeita.
  */
-export function kpisAfterInstructorEdit(kpis: HistoryKpis, row: HistoryRow, nextInstructors: HistoryInstructor[], stillMatches: boolean): HistoryKpis {
-  const wasWithout = row.instructors.length === 0;
-  const isWithout = nextInstructors.length === 0;
-  if (stillMatches) {
-    return { ...kpis, withoutInstructor: kpis.withoutInstructor + (isWithout ? 1 : 0) - (wasWithout ? 1 : 0) };
-  }
-  const confirmedParticipants = kpis.confirmedParticipants - row.live.confirmedParticipants;
-  const capacity = kpis.capacity - row.capacity;
+export function outcomeAfterChange(
+  previous: OutcomeView,
+  state: HistoryWriteState,
+  chosen: "HELD" | "NOT_HELD" | null,
+): { view: OutcomeView; step: "choose" | "confirm"; chosen: "HELD" | "NOT_HELD" | null; outcomeChanged: boolean } {
+  const view = outcomeViewFromState(state);
+  const outcomeChanged = view.revision !== previous.revision || view.outcome !== previous.outcome;
+  const cancelledHeld = chosen === "HELD" && view.sessionStatus === "CANCELLED";
   return {
-    ...kpis,
-    sessions: kpis.sessions - 1,
-    bySituation: { ...kpis.bySituation, [row.situation]: kpis.bySituation[row.situation] - 1 },
-    withoutInstructor: kpis.withoutInstructor - (wasWithout ? 1 : 0),
-    validated: kpis.validated - (row.outcome ? 1 : 0),
-    confirmedReservations: kpis.confirmedReservations - row.live.confirmedReservations,
-    confirmedParticipants,
-    presentParticipants: kpis.presentParticipants - row.live.presentParticipants,
-    registeredAbsences: kpis.registeredAbsences - row.live.registeredAbsences,
-    participantsWithoutInfo: kpis.participantsWithoutInfo - row.live.participantsWithoutInfo,
-    capacity,
-    occupancyPercent: occupancy(confirmedParticipants, capacity),
+    view,
+    step: outcomeChanged || cancelledHeld ? "choose" : "confirm",
+    chosen: cancelledHeld ? null : chosen,
+    outcomeChanged,
   };
 }

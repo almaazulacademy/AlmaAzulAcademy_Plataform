@@ -11,11 +11,16 @@ import {
   NOT_HELD_REASONS,
   OUTCOME_WARNING_TEXT,
   REASON_MIN_LENGTH,
+  UNKNOWN_RESULT_MESSAGE,
   isRetroactiveValidation,
+  outcomeAfterChange,
+  outcomeViewFromState,
   outcomeWarnings,
+  sendHistoryMutation,
   type HistoryDetail,
   type HistoryWriteState,
   type NotHeldReason,
+  type OutcomeView,
 } from "@/lib/admin/session-history-detail";
 import { cn } from "@/lib/utils";
 
@@ -36,8 +41,15 @@ const NUMBERS: [keyof Live, string][] = [
  * Mostra antes os números que serão fotografados, avisa quando a escolha
  * diverge das evidências e só grava com confirmação explícita. Envia a revisão
  * e a impressão digital exibidas: se o banco mudou no meio
- * (`SESSION_DATA_CHANGED`), nada é gravado, os números novos aparecem lado a
- * lado com os antigos e a confirmação precisa ser feita de novo.
+ * (`SESSION_DATA_CHANGED` / `SESSION_OUTCOME_CHANGED`), nada é gravado e a tela
+ * passa a usar só o estado novo devolvido pelo banco (`outcomeAfterChange`):
+ * números com "era X", evidências, status comercial, situação e revisão; os
+ * avisos são recalculados com ele e a confirmação precisa ser feita de novo.
+ *
+ * Resultado desconhecido (rede caiu, 5xx): não afirma que nada foi gravado,
+ * consulta o estado atual e nunca repete a gravação sozinho. A revisão e a
+ * impressão digital enviadas continuam valendo: se a gravação tiver sido
+ * confirmada, repetir com elas é recusado — nenhuma fotografia a mais.
  */
 export function OutcomePanel({ detail, ended }: { detail: Pick<HistoryDetail, "session" | "live" | "evidence" | "record" | "revisions">; ended: boolean }) {
   const { notify } = useToast();
@@ -49,9 +61,21 @@ export function OutcomePanel({ detail, ended }: { detail: Pick<HistoryDetail, "s
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
-  const [live, setLive] = useState<Live>({ ...detail.live });
+  const [view, setView] = useState<OutcomeView>(() => outcomeViewFromState({
+    sessionId: detail.session.sessionId,
+    revisions: detail.revisions,
+    instructors: [],
+    outcome: detail.record.outcome,
+    notHeldReason: detail.record.notHeldReason,
+    adminNotes: null,
+    sessionStatus: detail.session.sessionStatus,
+    evidence: detail.evidence,
+    dataChangedSinceValidation: false,
+    live: { ...detail.live },
+  }));
   const [previousLive, setPreviousLive] = useState<Live | null>(null);
-  const [current, setCurrent] = useState({ outcome: detail.record.outcome, revision: detail.revisions.outcome });
+  const [notice, setNotice] = useState("");
+  const live = view.live;
 
   if (!ended) {
     return (
@@ -61,56 +85,75 @@ export function OutcomePanel({ detail, ended }: { detail: Pick<HistoryDetail, "s
     );
   }
 
-  const isRevision = current.outcome !== null;
-  const warnings = outcomeWarnings({ live: { ...detail.live, ...live }, evidence: detail.evidence, session: detail.session }, outcome);
+  const isRevision = view.outcome !== null;
+  // Avisos sempre do estado em uso — o devolvido pelo banco, depois de uma mudança.
+  const warnings = outcomeWarnings({ live: { ...detail.live, ...view.live }, evidence: view.evidence, session: { ...detail.session, sessionStatus: view.sessionStatus } }, outcome);
   const retroactive = isRetroactiveValidation(detail.session.startsAt);
 
   const review = () => {
     if (!outcome) return setError("Escolha se a experiência foi realizada ou não.");
     if (outcome === "NOT_HELD" && !reason) return setError("Escolha o motivo da não realização.");
-    if (outcome === "HELD" && detail.session.sessionStatus === "CANCELLED") return setError("Esta turma está cancelada e não pode ser marcada como realizada.");
+    if (outcome === "HELD" && view.sessionStatus === "CANCELLED") return setError("Esta turma está cancelada e não pode ser marcada como realizada.");
     if (isRevision && revisionReason.trim().length < REASON_MIN_LENGTH) return setError(`Informe o motivo da revisão (pelo menos ${REASON_MIN_LENGTH} caracteres).`);
     setError("");
     setConfirmed(false);
     setStep("confirm");
   };
 
+  const applyState = (state: HistoryWriteState) => {
+    const next = outcomeAfterChange(view, state, outcome);
+    if (next.view.live.fingerprint !== view.live.fingerprint) setPreviousLive(view.live);
+    setView(next.view);
+    setOutcome(next.chosen);
+    setStep(next.step);
+    setConfirmed(false);
+    return next;
+  };
+
   const submit = async () => {
     if (!confirmed || !outcome) return;
     setSaving(true);
     setError("");
+    setNotice("");
+    const result = await sendHistoryMutation(`/api/admin/session-history/${detail.session.sessionId}/outcome`, "POST", {
+      outcome,
+      notHeldReason: outcome === "NOT_HELD" ? reason : null,
+      expectedRevision: view.revision,
+      expectedFingerprint: view.live.fingerprint,
+      revisionReason: isRevision ? revisionReason.trim() : null,
+    }, "version");
+    if (result.kind === "ok") {
+      notify({ title: isRevision ? "Validação revisada" : "Situação registrada", description: `Fotografia v${result.body.version} gravada.` });
+      window.location.reload();
+      return;
+    }
+    if (result.kind === "refused") {
+      const state = result.body.state as HistoryWriteState | undefined;
+      if (result.status === 409 && state) {
+        const next = applyState(state);
+        if (next.outcomeChanged) setNotice(`A situação desta turma foi registrada por outra pessoa enquanto você conferia (agora: ${next.view.outcome === "HELD" ? "realizada" : next.view.outcome === "NOT_HELD" ? "não realizada" : "sem validação"}). Revise a sua escolha${next.view.outcome ? " e informe o motivo da revisão" : ""}.`);
+      }
+      setError(typeof result.body.message === "string" ? result.body.message : "Não foi possível gravar a validação.");
+      setSaving(false);
+      return;
+    }
+    // Desconhecido: pode ter gravado. Lê o estado atual; nada é repetido.
+    setConfirmed(false);
+    setError(UNKNOWN_RESULT_MESSAGE);
     try {
-      const response = await fetch(`/api/admin/session-history/${detail.session.sessionId}/outcome`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
-          outcome,
-          notHeldReason: outcome === "NOT_HELD" ? reason : null,
-          expectedRevision: current.revision,
-          expectedFingerprint: live.fingerprint,
-          revisionReason: isRevision ? revisionReason.trim() : null,
-        }),
-      });
-      const payload = await response.json().catch(() => ({})) as { version?: number; message?: string; code?: string; state?: HistoryWriteState };
-      if (response.ok) {
-        notify({ title: isRevision ? "Validação revisada" : "Situação registrada", description: `Fotografia v${payload.version} gravada.` });
-        window.location.reload();
-        return;
+      const response = await fetch(`/api/admin/session-history/${detail.session.sessionId}/state`, { cache: "no-store" });
+      const payload = await response.json() as { state?: HistoryWriteState };
+      if (!response.ok || !payload.state) throw new Error();
+      if (payload.state.revisions.outcome !== view.revision) {
+        setNotice("A situação da turma mudou desde que você abriu a validação — provavelmente a sua gravação foi confirmada. Recarregue a página para ver a fotografia antes de qualquer nova ação.");
+        setView(outcomeViewFromState(payload.state));
+        setStep("choose");
+      } else {
+        setNotice("O estado atual da turma não mostra nenhuma validação nova. Confira os números abaixo e, se quiser, confirme de novo.");
+        applyState(payload.state);
       }
-      if (response.status === 409 && payload.state) {
-        if (payload.code === "SESSION_DATA_CHANGED") {
-          setPreviousLive(live);
-          setLive(payload.state.live);
-        }
-        if (payload.code === "SESSION_OUTCOME_CHANGED") {
-          setCurrent({ outcome: payload.state.outcome, revision: payload.state.revisions.outcome });
-          setStep("choose");
-        }
-        setConfirmed(false);
-      }
-      setError(payload.message ?? "Não foi possível gravar a validação.");
     } catch {
-      setError("Sem conexão com o servidor. Nada foi gravado; tente de novo.");
+      setNotice("Também não foi possível consultar o estado atual. Recarregue a página antes de tentar de novo.");
     } finally {
       setSaving(false);
     }
@@ -126,6 +169,7 @@ export function OutcomePanel({ detail, ended }: { detail: Pick<HistoryDetail, "s
 
   return (
     <div className="rounded-2xl border border-ink/10 bg-mist/30 p-4 sm:p-5" data-outcome-panel>
+      {notice ? <p className="mb-3 rounded-xl border border-sky-200 bg-sky-50 p-3 text-xs text-sky-900" role="status" data-outcome-notice>{notice}</p> : null}
       {step === "choose" ? (
         <>
           <fieldset>

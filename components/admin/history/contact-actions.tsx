@@ -31,7 +31,7 @@ export function ContactActions({ phone, holderName }: { phone: ContactPhone; hol
       <div className="mt-1 text-sm" data-contact-phone-invalid>
         {phone.reason === "MISSING"
           ? <span className="text-ink/50">Telefone não informado</span>
-          : <><span className="select-all font-mono text-ink/70">{phone.raw}</span> <span className="ml-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800">telefone inválido — sem link</span></>}
+          : <><span className="select-all break-all font-mono text-ink/70">{phone.raw}</span> <span className="ml-1 rounded-full bg-amber-50 px-2 py-0.5 text-xs font-semibold text-amber-800" title="O número gravado não tem um formato brasileiro ou internacional reconhecível. Confira manualmente.">formato não reconhecido — sem link</span></>}
       </div>
     );
   }
@@ -50,6 +50,7 @@ export function ContactActions({ phone, holderName }: { phone: ContactPhone; hol
   return (
     <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-1.5">
       <span className="select-text whitespace-nowrap font-mono text-sm font-medium text-ink" data-contact-phone={phone.e164}>{phone.display}</span>
+      {phone.kind === "INTERNATIONAL" ? <span className="rounded-full bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600" data-contact-international>internacional</span> : null}
       <button
         type="button"
         onClick={copy}
@@ -65,6 +66,7 @@ export function ContactActions({ phone, holderName }: { phone: ContactPhone; hol
         rel="noopener noreferrer"
         className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[#1f8f4e] px-3 text-xs font-semibold text-white transition hover:bg-[#177a41] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1f8f4e] focus-visible:ring-offset-2"
         aria-label={`Abrir conversa no WhatsApp com ${holderName} (nova aba)`}
+        title="Abre o WhatsApp com este número e a saudação sugerida. O sistema confere só o formato: não verifica se o número existe ou tem WhatsApp, e nada é enviado sozinho."
         data-contact-whatsapp
       >
         <WhatsappIcon className="size-4" />WhatsApp
