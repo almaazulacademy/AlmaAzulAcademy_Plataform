@@ -236,7 +236,13 @@ test("toda rota /api/admin exige papel administrativo; só o check-in aceita ins
       // As rotas de Stand-by e da lista de espera passam por `authorizeStandbyApi`
       // e `authorizeWaitlistAdminApi`, que só acrescentam a checagem de ativação
       // e delegam a `authorizeAdminApi` — conferido abaixo.
-      assert.ok(/authorize(Admin|Standby|WaitlistAdmin)Api\(\)|authorizeCouponsApi\(\{ manage: (true|false) \}\)/.test(text), route);
+      // As rotas do Histórico (F3) passam por `runHistoryRoute`, que delega a
+      // `authorizeAdminApi` depois da flag e da origem — conferido abaixo.
+      assert.ok(/authorize(Admin|Standby|WaitlistAdmin)Api\(\)|authorizeCouponsApi\(\{ manage: (true|false) \}\)|runHistoryRoute\(request, /.test(text), route);
+      if (/runHistoryRoute\(/.test(text)) {
+        assert.equal([...text.matchAll(/return runHistoryRoute\(request, /g)].length, exported, route);
+        assert.match(source("lib/admin/session-history-route.ts"), /const authorization = await authorizeAdminApi\(\);\s*if \(!authorization\.context\) return authorization\.response;/);
+      }
       if (/authorizeStandbyApi\(\)/.test(text)) {
         assert.equal([...text.matchAll(/await authorizeStandbyApi\(\)/g)].length, exported, route);
       }

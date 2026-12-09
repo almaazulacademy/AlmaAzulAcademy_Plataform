@@ -761,33 +761,39 @@ test("menu: item depois da Lista de Presença, só com a flag; o layout passa a 
   assert.match(source(".env.example"), /# SESSION_HISTORY_ADMIN_ENABLED=true/, "documentada e comentada");
 });
 
-test("só leitura e sem acesso direto: nenhuma escrita, nenhuma tabela do histórico, service role só no servidor", () => {
+test("acesso só pelas RPCs da F1: nenhuma tabela do histórico, nenhum lote, service role só no servidor (F3)", () => {
   const data = code("lib/admin/session-history-data.ts");
-  assert.deepEqual([...data.matchAll(/rpc\("([a-z_]+)"/g)].map((m) => m[1]), ["admin_session_history_list"]);
+  // F2 só lia a lista; a F3 acrescenta detalhe, elegíveis e as três escritas avulsas — e nada de lote.
+  assert.deepEqual(
+    [...data.matchAll(/(?:rpc|call)\((?:rpc, )?"([a-z_]+)"/g)].map((m) => m[1]),
+    ["admin_session_history_list", "admin_session_history_detail", "admin_session_history_eligible_instructors", "admin_session_instructors_set", "admin_session_outcome_record", "admin_session_notes_update"],
+  );
   assert.match(data, /from\("admin_users"\)\.select\("user_id, display_name, role, is_active"\)/);
   assert.doesNotMatch(data, /email/);
-  for (const file of HISTORY_FILES) {
+  for (const file of [...HISTORY_FILES, "lib/admin/session-history-detail.ts", "lib/admin/session-history-handlers.ts", "lib/admin/session-history-route.ts", ...walk("app/api/admin/session-history"), "app/admin/historico/[sessionId]/page.tsx"]) {
     const text = code(file);
-    assert.doesNotMatch(text, /\.(insert|update|upsert|delete)\(/, `${file}: sem escrita`);
+    assert.doesNotMatch(text, /\.(insert|update|upsert|delete)\(/, `${file}: sem escrita direta em tabela`);
     assert.doesNotMatch(text, /from\("session_(instructors|operational_records|operational_snapshots|operational_snapshot_items)"\)/, `${file}: sem tabela direta`);
-    assert.doesNotMatch(text, /admin_session_(instructors_set|instructors_batch|outcome_record|outcome_batch|notes_update|history_eligible_instructors)|expire_pre_reservations/, `${file}: nenhuma RPC de escrita ou de elegíveis`);
+    assert.doesNotMatch(text, /admin_session_(instructors_batch|outcome_batch)|expire_pre_reservations/, `${file}: nenhum lote nem expiração`);
     assert.doesNotMatch(text, /SUPABASE_SERVICE_ROLE|service_role/i, `${file}: segredo não aparece`);
   }
   for (const file of walk("components/admin/history")) {
     const text = source(file);
     if (text.startsWith('"use client"')) {
-      assert.doesNotMatch(text, /session-history-data|supabase/, `${file}: componente de cliente não importa o servidor`);
+      assert.doesNotMatch(text, /session-history-data|session-history-handlers|supabase/, `${file}: componente de cliente não importa o servidor`);
     }
   }
   assert.doesNotMatch(source(PAGE), /^"use client"/);
 });
 
-test("tela: sem botão de edição, sem link para página inexistente e sem dado de cliente", () => {
+test("tela: lista sem botão próprio, links só para o detalhe, sem dado de cliente (F3)", () => {
   const list = source("components/admin/history/history-list.tsx");
   const indicators = source("components/admin/history/history-indicators.tsx");
-  for (const text of [list, indicators]) {
-    assert.doesNotMatch(text, /<button|<Link|href=/, "lista e indicadores só exibem");
-    assert.doesNotMatch(text, /fullName|phone|email|cpf|telefone/i);
+  assert.doesNotMatch(indicators, /<button|<Link|href=/, "indicadores só exibem");
+  assert.doesNotMatch(list, /<button|<Link/, "a lista não tem botão; o editor vem de fora (instructorActions)");
+  for (const match of list.matchAll(/href=\{([^}]+)\}/g)) assert.equal(match[1], "detailHref(row)", "link só para o detalhe");
+  for (const text of [list, indicators, source("components/admin/history/history-results.tsx"), source("components/admin/history/instructor-quick-edit.tsx")]) {
+    assert.doesNotMatch(text, /fullName|holderName|holderPhone|phone|email|cpf|telefone/i);
   }
   const page = source(PAGE);
   for (const match of page.matchAll(/href=\{([^}]+)\}/g)) {

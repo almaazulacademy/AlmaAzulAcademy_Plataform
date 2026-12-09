@@ -2,8 +2,8 @@ import { notFound } from "next/navigation";
 import { ChevronLeft, ChevronRight, Info } from "lucide-react";
 
 import { HistoryFilters } from "@/components/admin/history/history-filters";
-import { HistoryIndicators } from "@/components/admin/history/history-indicators";
-import { HistoryList } from "@/components/admin/history/history-list";
+import { HistoryRefreshNotice } from "@/components/admin/history/history-refresh-notice";
+import { HistoryResults } from "@/components/admin/history/history-results";
 import { AdminPageHeader } from "@/components/admin/page-header";
 import { AdminEmptyState, AdminErrorState } from "@/components/admin/states";
 import { buttonVariants } from "@/components/ui/button";
@@ -12,15 +12,17 @@ import { listAdminBases, listAdminExperiences } from "@/lib/admin/data";
 import {
   SESSION_HISTORY_PATH,
   historyCurrentMonth,
+  canWriteSessionHistory,
   historyHasFilters,
   historyHref,
-  historyIndicators,
   historyLoadError,
   historyOffset,
   historyPageCount,
   historyPeriodLabel,
   historyRpcFilters,
   isSessionHistoryAdminEnabled,
+  isSessionHistoryDetailEnabled,
+  isSessionHistoryWriteEnabled,
   parseHistoryFilters,
   type HistoryFilterNotice,
   type HistoryInstructorOption,
@@ -135,48 +137,60 @@ export default async function AdminHistoryPage({ searchParams }: { searchParams:
   }
 
   const pages = historyPageCount(page.total, filters.pageSize);
-  const first = page.total === 0 ? 0 : page.offset + 1;
   const last = page.offset + page.rows.length;
   const scopeLabel = filters.scope === "ALL" ? "todas as turmas" : "turmas encerradas";
   const beyondLast = page.total > 0 && page.rows.length === 0;
+  // F3: editor rápido só para ADMIN com a escrita ligada; link de detalhe com o detalhamento ligado.
+  const canEditInstructors = isSessionHistoryWriteEnabled() && canWriteSessionHistory(context.profile.role);
+  const detailReturnPath = isSessionHistoryDetailEnabled() ? historyHref(filters, { page: filters.page }) : null;
 
   return (
     <div>
       <AdminPageHeader eyebrow="Operação" title={TITLE} description={DESCRIPTION} />
       {filterForm}
       <Notices notices={notices} />
+      {canEditInstructors ? <HistoryRefreshNotice /> : null}
 
-      <p className="mt-6 text-sm text-ink/55" aria-live="polite">
-        {page.total === 0
-          ? `Nenhuma turma em ${historyPeriodLabel(filters, now)} (${scopeLabel}).`
-          : `${page.total.toLocaleString("pt-BR")} ${page.total === 1 ? "turma" : "turmas"} em ${historyPeriodLabel(filters, now)} (${scopeLabel})${page.rows.length ? ` · mostrando ${first}–${last}` : ""}`}
-      </p>
+      {page.total === 0 || beyondLast ? (
+        <>
+          <p className="mt-6 text-sm text-ink/55" aria-live="polite">
+            {page.total === 0
+              ? `Nenhuma turma em ${historyPeriodLabel(filters, now)} (${scopeLabel}).`
+              : `${page.total.toLocaleString("pt-BR")} ${page.total === 1 ? "turma" : "turmas"} em ${historyPeriodLabel(filters, now)} (${scopeLabel})`}
+          </p>
+          <div className="mt-6">
+            {page.total === 0 ? (
+              <AdminEmptyState
+                title={hasFilters ? "Nenhuma turma com estes filtros" : "Nenhuma turma encerrada nos últimos 30 dias"}
+                description={hasFilters
+                  ? "Ajuste ou limpe os filtros. Para ver tudo, escolha \"Todo o histórico\" no período."
+                  : "Escolha \"Todo o histórico\" no período para ver turmas mais antigas."}
+                action={hasFilters
+                  ? <a href={SESSION_HISTORY_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}>Limpar filtros</a>
+                  : <a href={historyHref(filters, { period: "ALL" })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ver todo o histórico</a>}
+              />
+            ) : (
+              <AdminEmptyState
+                title="Esta página não tem mais turmas"
+                description={`O recorte agora tem ${pages.toLocaleString("pt-BR")} ${pages === 1 ? "página" : "páginas"} — por exemplo, porque turmas mudaram e saíram do filtro. Nenhuma turma foi apagada.`}
+                action={<a href={historyHref(filters, { page: pages })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ir para a última página</a>}
+              />
+            )}
+          </div>
+        </>
+      ) : (
+        <HistoryResults
+          rows={page.rows}
+          kpis={page.kpis}
+          summary={{ total: page.total, offset: page.offset, periodLabel: historyPeriodLabel(filters, now), scopeLabel }}
+          scopeAll={filters.scope === "ALL"}
+          canEditInstructors={canEditInstructors}
+          detailReturnPath={detailReturnPath}
+        />
+      )}
 
-      {page.total > 0 ? <HistoryIndicators indicators={historyIndicators(page.kpis)} scopeAll={filters.scope === "ALL"} /> : null}
-
-      <div className="mt-6">
-        {page.total === 0 ? (
-          <AdminEmptyState
-            title={hasFilters ? "Nenhuma turma com estes filtros" : "Nenhuma turma encerrada nos últimos 30 dias"}
-            description={hasFilters
-              ? "Ajuste ou limpe os filtros. Para ver tudo, escolha \"Todo o histórico\" no período."
-              : "Escolha \"Todo o histórico\" no período para ver turmas mais antigas."}
-            action={hasFilters
-              ? <a href={SESSION_HISTORY_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}>Limpar filtros</a>
-              : <a href={historyHref(filters, { period: "ALL" })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ver todo o histórico</a>}
-          />
-        ) : beyondLast ? (
-          <AdminEmptyState
-            title="Esta página não tem turmas"
-            description="O recorte tem menos páginas do que o endereço pediu."
-            action={<a href={historyHref(filters, { page: 1 })} className={buttonVariants({ variant: "outline", size: "sm" })}>Ir para a primeira página</a>}
-          />
-        ) : (
-          <HistoryList rows={page.rows} />
-        )}
-      </div>
-
-      {pages > 1 ? (
+      {/* Página além da última: o estado vazio já leva à última; "Página N de M" aqui seria enganoso. */}
+      {pages > 1 && !beyondLast ? (
         <nav className="mt-6 flex items-center justify-between gap-3" aria-label="Paginação do histórico">
           {filters.page > 1
             ? <a href={historyHref(filters, { page: Math.min(filters.page - 1, pages) })} className={buttonVariants({ variant: "outline", size: "sm" })} rel="prev"><ChevronLeft className="size-4" aria-hidden /> Anterior</a>

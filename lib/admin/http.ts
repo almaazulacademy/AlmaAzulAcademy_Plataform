@@ -4,7 +4,11 @@ import { getAdminContext, getStaffContext } from "@/lib/admin/auth";
 import { canManageCoupons, isCouponsAdminEnabled } from "@/lib/admin/coupons";
 import { canManageTeam } from "@/lib/admin/roles";
 import { adminMutationError, standbyMutationError } from "@/lib/admin/mutation-errors";
+import { isSessionHistoryAdminEnabled } from "@/lib/admin/session-history";
 import { isStandbyAdminEnabled } from "@/lib/admin/standby";
+
+/** Histórico de Experiências: a flag principal vale para todas as rotas da F3. */
+export const isSessionHistoryAdminEnabledForApi = () => isSessionHistoryAdminEnabled();
 import { isWaitlistAdminEnabled } from "@/lib/admin/waitlist";
 
 export function isSameOriginRequest(request: Request) {
