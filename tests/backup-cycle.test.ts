@@ -136,14 +136,15 @@ async function seed(client: pg.Client) {
   await client.query(`insert into storage.objects (id, bucket_id, name, metadata) values (gen_random_uuid(), 'ficticio', 'a/b.png', '{"size": 10}')`);
   await client.query(`insert into supabase_migrations.schema_migrations values ('20260101000000', 'ficticia')`);
   await client.query(
-    `insert into public.sessions (id, experience_id, starts_at, capacity)
-     select ('00000000-0000-4000-9000-' || lpad(g::text, 12, '0'))::uuid, $1, now() - (g || ' days')::interval, 60 from generate_series(1, 120) g`,
+    `insert into public.sessions (id, experience_id, starts_at, duration_minutes, price_cents, capacity, status)
+     select ('00000000-0000-4000-9000-' || lpad(g::text, 12, '0'))::uuid, $1, now() - (g || ' days')::interval, 90, 7000, 60, 'OPEN' from generate_series(1, 120) g`,
     [exp.id],
   );
   await client.query(
-    `insert into public.reservations (id, public_code, experience_id, session_id, status, full_name, email, quantity)
-     select gen_random_uuid(), 'F' || lpad(g::text, 6, '0'), $1, ('00000000-0000-4000-9000-' || lpad((1 + g % 120)::text, 12, '0'))::uuid,
-            (array['CONFIRMED','CANCELLED','EXPIRED'])[1 + g % 3]::public.reservation_status, 'Cliente Fictício ' || g, 'cliente' || g || '@exemplo.test', 1 + g % 3
+    `insert into public.reservations (id, public_code, idempotency_key, experience_id, session_id, status, full_name, cpf_hash, phone, email, quantity, unit_price_cents, expires_at)
+     select gen_random_uuid(), 'F' || lpad(g::text, 6, '0'), 'idem-' || g, $1, ('00000000-0000-4000-9000-' || lpad((1 + g % 120)::text, 12, '0'))::uuid,
+            (array['CONFIRMED','CANCELLED','EXPIRED'])[1 + g % 3]::public.reservation_status, 'Cliente Fictício ' || g, md5('cpf' || g), '+55619900' || lpad(g::text, 5, '0'),
+            'cliente' || g || '@exemplo.test', 1 + g % 3, 7000, now() + interval '1 day'
        from generate_series(1, 3000) g`,
     [exp.id],
   );
