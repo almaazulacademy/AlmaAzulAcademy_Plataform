@@ -85,6 +85,16 @@ jobs:
       - name: Checagem de tipos
         run: pnpm exec tsc --noEmit
 
+      # Ferramentas do teste do backup lógico (tests/backup-cycle.test.ts):
+      # pg_dump/pg_restore/psql na mesma versão do contêiner (17) e age.
+      - name: Instalar cliente PostgreSQL 17 e age
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq postgresql-common age > /dev/null
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y > /dev/null
+          sudo apt-get install -y -qq postgresql-client-17 > /dev/null
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
       # TEST_DATABASE_URL aponta para o contêiner acima. Com ela, os testes de
       # concorrência rodam de verdade; sem ela, no CI, eles falham em vez de serem
       # pulados.

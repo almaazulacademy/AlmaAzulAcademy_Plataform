@@ -1,0 +1,12 @@
+# Tabelas que precisam aparecer com dados (TABLE DATA) no índice de todo dump.
+# Se alguma faltar, o backup falha e nenhum manifesto é gravado.
+public.experiences
+public.sessions
+public.reservations
+public.admin_users
+public.admin_audit_log
+public.session_instructors
+public.session_operational_records
+public.session_operational_snapshots
+public.session_operational_snapshot_items
+auth.users

@@ -35,7 +35,7 @@ export function realDatabaseUrl(env: Record<string, string | undefined> = proces
   return url;
 }
 
-const BOOTSTRAP = `
+export const BOOTSTRAP = `
   do $$ begin create role anon; exception when duplicate_object then null; end $$;
   do $$ begin create role authenticated; exception when duplicate_object then null; end $$;
   do $$ begin create role service_role bypassrls; exception when duplicate_object then null; end $$;
@@ -49,6 +49,8 @@ const BOOTSTRAP = `
 `;
 
 export type RealDatabase = {
+  /** Endereço do banco de teste (para ferramentas externas, como pg_dump). */
+  url: string;
   /** Uma sessão nova e independente no banco de teste. */
   connect(): Promise<pg.Client>;
   /** Fecha todas as sessões e apaga o banco. */
@@ -86,6 +88,7 @@ export async function realDatabase(url: string): Promise<RealDatabase> {
   }
 
   return {
+    url: target.toString(),
     connect,
     async destroy() {
       await Promise.all(clients.map((client) => client.end().catch(() => undefined)));
