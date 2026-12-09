@@ -330,6 +330,68 @@ export function historyHref(filters: HistoryFilters, overrides: Partial<HistoryF
   return query ? `${SESSION_HISTORY_PATH}?${query}` : SESSION_HISTORY_PATH;
 }
 
+/**
+ * Rascunho do formulário de filtros: os valores como aparecem nos campos (os
+ * mesmos códigos da URL). Nasce dos filtros que o servidor validou e só vira
+ * URL em `historyDraftHref`.
+ */
+export type HistoryFilterDraft = {
+  period: "30dias" | "mes" | "personalizado" | "tudo";
+  /** AAAA-MM. Sem mês na URL, o campo sugere o mês corrente. */
+  month: string;
+  from: string;
+  to: string;
+  scope: "encerradas" | "todas";
+  base: string;
+  experienceId: string;
+  instructorId: string;
+  /** Código da situação na URL (`realizada`, `cancelada`...), ou vazio. */
+  situation: string;
+  withoutInstructor: boolean;
+  /** "25", "50" ou "100". */
+  pageSize: string;
+};
+
+export function historyDraftFromFilters(filters: Omit<HistoryFilters, "page">, currentMonth: string): HistoryFilterDraft {
+  return {
+    period: PERIOD_TO_PARAM[filters.period] as HistoryFilterDraft["period"],
+    month: filters.month || currentMonth,
+    from: filters.from,
+    to: filters.to,
+    scope: filters.scope === "ALL" ? "todas" : "encerradas",
+    base: filters.base,
+    experienceId: filters.experienceId,
+    instructorId: filters.instructorId,
+    situation: filters.situation ? SITUATION_TO_PARAM[filters.situation] : "",
+    withoutInstructor: filters.withoutInstructor,
+    pageSize: String(filters.pageSize),
+  };
+}
+
+/**
+ * URL canônica do rascunho: a mesma regra de `historyHref` — sem parâmetro
+ * vazio, sem padrão, campos de outro período descartados e sempre a primeira
+ * página. O servidor valida tudo de novo ao abrir a URL.
+ */
+export function historyDraftHref(draft: HistoryFilterDraft) {
+  const period = HISTORY_PERIOD_PARAMS[draft.period] ?? "LAST_30";
+  const size = Number.parseInt(draft.pageSize, 10);
+  return historyHref({
+    scope: draft.scope === "todas" ? "ALL" : "ENDED",
+    period,
+    month: period === "MONTH" ? draft.month : "",
+    from: period === "CUSTOM" ? draft.from : "",
+    to: period === "CUSTOM" ? draft.to : "",
+    base: draft.base,
+    experienceId: draft.experienceId,
+    instructorId: draft.instructorId,
+    situation: HISTORY_SITUATION_PARAMS[draft.situation] ?? "",
+    withoutInstructor: draft.withoutInstructor,
+    page: 1,
+    pageSize: (HISTORY_PAGE_SIZES as readonly number[]).includes(size) ? (size as HistoryPageSize) : HISTORY_DEFAULT_PAGE_SIZE,
+  });
+}
+
 /** Algum filtro diferente do padrão (para mostrar "Limpar"). */
 export function historyHasFilters(filters: HistoryFilters) {
   return historyHref({ ...filters, page: 1, pageSize: HISTORY_DEFAULT_PAGE_SIZE }) !== SESSION_HISTORY_PATH;

@@ -35,7 +35,10 @@ const operations = [
   { href: "/admin/configuracoes", label: "Configurações", icon: Settings },
 ];
 
-type NavItem = { href: string; label: string; icon: typeof LayoutDashboard; badge?: string };
+// `document`: o item abre por navegação de documento (`<a href>` comum), não pela
+// navegação client-side do Next. Só o Histórico de Experiências usa: ali a
+// navegação do Next dentro da mesma rota trava (docs/session-history.md).
+type NavItem = { href: string; label: string; icon: typeof LayoutDashboard; badge?: string; document?: boolean };
 
 function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistEnabled, couponsEnabled, historyEnabled }: { children: ReactNode; profile: AdminProfile; bases: AdminBase[]; standbyEnabled: boolean; waitlistEnabled: boolean; couponsEnabled: boolean; historyEnabled: boolean }) {
   const pathname = usePathname();
@@ -84,8 +87,9 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
   const renderItem = (item: NavItem) => {
     const active = item.href === "/admin" ? pathname === item.href : pathname.startsWith(item.href);
     const Icon = item.icon;
+    const ItemLink = item.document ? "a" : Link;
     return (
-      <Link
+      <ItemLink
         key={item.href}
         href={item.href}
         onClick={() => setMobileOpen(false)}
@@ -102,7 +106,7 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
             {item.badge}
           </span>
         ) : null}
-      </Link>
+      </ItemLink>
     );
   };
 
@@ -138,7 +142,7 @@ function AdminShellContent({ children, profile, bases, standbyEnabled, waitlistE
                 // "Histórico de Experiências" logo depois da Lista de Presença,
                 // só com o painel ligado (a rota também confere a flag no servidor).
                 .flatMap((item) => item.href === "/admin/presenca" && historyEnabled
-                  ? [item, { href: "/admin/historico", label: "Histórico de Experiências", icon: History }]
+                  ? [item, { href: "/admin/historico", label: "Histórico de Experiências", icon: History, document: true }]
                   : [item]),
               ...(canManageTeam(profile.role) ? [{ href: "/admin/equipe", label: "Equipe", icon: UsersRound }] : []),
             ].map(renderItem)}
