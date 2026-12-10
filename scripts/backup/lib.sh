@@ -10,6 +10,15 @@ toc_has_table() {
   grep -Fq -- " TABLE DATA ${t%%.*} ${t#*.} " "$@"
 }
 
+# Lista de restauração do schema public (lê `pg_restore --list` na entrada):
+# tira o próprio schema (todo projeto já tem) e os privilégios padrão do papel
+# supabase_admin — a plataforma os cria em todo projeto Supabase e o usuário
+# postgres não pode alterá-los ("permission denied to change default
+# privileges", visto na homologação em Supabase gerenciado). Os do postgres ficam.
+restore_use_list() {
+  grep -Ev '^;| SCHEMA - public | COMMENT - SCHEMA public | DEFAULT ACL public DEFAULT PRIVILEGES FOR [A-Z]+ supabase_admin$' || true
+}
+
 file_size() { stat -c %s "$1" 2>/dev/null || stat -f %z "$1"; }
 sha_of() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 

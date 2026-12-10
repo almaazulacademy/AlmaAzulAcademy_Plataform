@@ -183,6 +183,14 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   const target = await emptyDatabase(SERVER!);
   cleanup.push(() => target.drop());
   assert.equal((await target.client.query(`select count(*)::int as n from pg_tables where schemaname = 'public'`)).rows[0].n, 0, "o destino começa sem nenhuma tabela da aplicação");
+  // Como num projeto Supabase (homologação de 09/12): privilégios padrão que
+  // dariam TRUNCATE/REFERENCES/TRIGGER a anon e authenticated em toda tabela
+  // nova, e uma restrição NOT VALID da plataforma fora de public.
+  await target.client.query(`
+    alter default privileges in schema public grant truncate, references, trigger on tables to anon, authenticated;
+    alter default privileges in schema public grant usage, select, update on sequences to anon, authenticated;
+    create schema realtime_simulado; create table realtime_simulado.messages (x int);
+    alter table realtime_simulado.messages add constraint plataforma_not_valid check (x > 0) not valid;`);
   const restore = sh("restore.sh", { BACKUP_DEST: dest, BACKUP_NAME: name, AGE_IDENTITY_FILE: keyFile, TARGET_DB_URL: target.url, RESTORE_TARGET_CODE: target.code });
   assert.equal(restore.status, 0, restore.stderr);
   assert.match(restore.stdout, /restricoes_nao_validadas=0/);
