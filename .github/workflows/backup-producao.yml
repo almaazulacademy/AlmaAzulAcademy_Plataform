@@ -76,6 +76,7 @@ jobs:
           echo "valor=$r" >> "$GITHUB_OUTPUT"
 
       - name: Backup
+        id: backup
         env:
           SOURCE_DB_URL: ${{ secrets.SUPABASE_BACKUP_DB_URL }}
           AGE_RECIPIENT: ${{ secrets.AGE_RECIPIENT }}
@@ -98,3 +99,26 @@ jobs:
         run: |
           [ -n "$HEARTBEAT_URL" ] || { echo "sem monitor configurado"; exit 0; }
           curl -fsS -m 10 --retry 3 -o /dev/null "$HEARTBEAT_URL" || echo "monitor indisponível"
+
+      # Falha de qualquer etapa — inclusive guarda de cron (10), consumo
+      # indeterminado (11) ou bloqueio por limite (12) — avisa o monitor NA HORA
+      # (/fail), sem esperar o atraso. Nenhum dado pessoal vai na notificação.
+      - name: Aviso de falha
+        if: failure()
+        env:
+          HEARTBEAT_URL: ${{ secrets.BACKUP_HEARTBEAT_URL }}
+        run: |
+          [ -n "$HEARTBEAT_URL" ] || { echo "sem monitor configurado"; exit 0; }
+          curl -fsS -m 10 --retry 3 -o /dev/null "${HEARTBEAT_URL%/}/fail" || echo "monitor indisponível"
+
+      # Armazenamento a partir de 5 GB: o backup segue, mas um segundo monitor
+      # recebe /fail (alerta por e-mail); abaixo disso recebe o sinal normal.
+      - name: Alerta de armazenamento
+        if: success()
+        env:
+          ALERTA_URL: ${{ secrets.BACKUP_STORAGE_ALERT_URL }}
+          ALERTA: ${{ steps.backup.outputs.alerta_armazenamento }}
+        run: |
+          [ -n "$ALERTA_URL" ] || { echo "sem monitor de armazenamento configurado"; exit 0; }
+          if [ "$ALERTA" = "1" ]; then u="${ALERTA_URL%/}/fail"; else u="$ALERTA_URL"; fi
+          curl -fsS -m 10 --retry 3 -o /dev/null "$u" || echo "monitor indisponível"

@@ -24,6 +24,9 @@
 #   REQUIRED_TABLES   lista (espaço) de schema.tabela obrigatórias no dump.
 #   MIN_DUMP_BYTES    tamanho mínimo aceitável do dump principal (padrão 20000).
 #   RUN_ID            identificador da execução (GITHUB_RUN_ID).
+#   BACKUP_LIMITE_ALERTA_BYTES / BACKUP_LIMITE_BLOQUEIO_BYTES  5 GB / 8 GB.
+# Códigos de saída das guardas (nada é enviado nem apagado): 10 job no cron da
+# credencial; 11 consumo do destino indeterminado; 12 bloqueio por limite.
 #
 # Saída: só nomes de etapa, tamanhos, contagens do índice e SHA-256. A saída de
 # erro das ferramentas vai para arquivo e só é mostrada depois de mascarada.
@@ -76,6 +79,30 @@ STEP="destino"
 for obj in "${KEY}.dump.age" "${KEY}.manifest.json"; do
   if remote_exists "$obj"; then echo "já existe um objeto com este nome no destino" >&2; false; fi
 done
+
+# 0b. Guardas (antes de qualquer carga na origem e de qualquer envio; nada é
+# apagado). Saem com código próprio: o workflow avisa o monitor na hora.
+#  - cron: a credencial de backup não pode ter job agendado (pg_read_all_data dá
+#    acesso ao schema cron; um job seria persistência indevida);
+#  - armazenamento: consumo precisa ser mensurável e estar abaixo do bloqueio.
+STEP="guarda_cron"
+CRON_JOBS=$(psql "$SOURCE_DB_URL" -X -q -At -v ON_ERROR_STOP=1 2> "$WORK/err.guarda_cron" \
+  -c "select case when to_regclass('cron.job') is null then 0 else (select count(*) from cron.job where username = current_user) end" || echo erro)
+if [ "$CRON_JOBS" != "0" ]; then
+  echo "GUARDA_CRON: a credencial de backup tem job agendado no cron (ou não foi possível conferir: ${CRON_JOBS}). Backup interrompido; nada foi enviado." >&2
+  show_masked_errors "$WORK"; exit 10
+fi
+STEP="guarda_armazenamento"
+ALERT_BYTES="${BACKUP_LIMITE_ALERTA_BYTES:-5000000000}"    # 5 GB
+BLOCK_BYTES="${BACKUP_LIMITE_BLOQUEIO_BYTES:-8000000000}"  # 8 GB
+USAGE=$(bucket_usage_bytes || echo indeterminado)
+case "$(storage_decision "$USAGE" 0 "$ALERT_BYTES" "$BLOCK_BYTES")" in
+  indeterminado) echo "GUARDA_ARMAZENAMENTO: consumo do destino indeterminado. Backup interrompido antes de exportar; nada foi enviado." >&2
+                 show_masked_errors "$WORK"; exit 11 ;;
+  bloqueio) echo "GUARDA_ARMAZENAMENTO: bloqueado — consumo ${USAGE} B já passa de ${BLOCK_BYTES} B. Interrompido antes do snapshot e da exportação; backups existentes preservados." >&2
+            exit 12 ;;
+esac
+echo "guardas_ok consumo=${USAGE}"
 
 # 1. Snapshot compartilhado: a sessão fica aberta até os dois dumps terminarem.
 STEP="snapshot"
@@ -157,6 +184,18 @@ rm -f "$WORK/backup.tar"
 ENC_BYTES=$(file_size "$WORK/backup.tar.age")
 ENC_SHA=$(sha_of "$WORK/backup.tar.age")
 AGE_VERSION=$(age --version 2>/dev/null || echo desconhecida)
+
+# 4b. Guarda final de armazenamento, medida de novo (outra execução pode ter
+# enviado algo) e com o tamanho real deste backup + folga do manifesto.
+STEP="guarda_armazenamento"
+USAGE=$(bucket_usage_bytes || echo indeterminado)
+DECISION=$(storage_decision "$USAGE" $(( ENC_BYTES + 1000000 )) "$ALERT_BYTES" "$BLOCK_BYTES")
+case "$DECISION" in
+  indeterminado) echo "GUARDA_ARMAZENAMENTO: consumo do destino indeterminado. Envio cancelado; backups existentes preservados." >&2; show_masked_errors "$WORK"; exit 11 ;;
+  bloqueio) echo "GUARDA_ARMAZENAMENTO: bloqueado — consumo ${USAGE} B + novo ${ENC_BYTES} B passaria de ${BLOCK_BYTES} B. Envio cancelado; backups existentes preservados." >&2; exit 12 ;;
+  alerta) echo "ALERTA_ARMAZENAMENTO consumo=${USAGE} novo=${ENC_BYTES} alerta=${ALERT_BYTES} bloqueio=${BLOCK_BYTES}"
+          [ -n "${GITHUB_OUTPUT:-}" ] && echo "alerta_armazenamento=1" >> "$GITHUB_OUTPUT" ;;
+esac
 
 # 5. Envio sem sobrescrita e 6. verificação do objeto armazenado.
 STEP="envio"
