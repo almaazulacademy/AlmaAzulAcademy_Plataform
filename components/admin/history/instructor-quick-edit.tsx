@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { Check, Loader2, Pencil, Search, UserPlus, X } from "lucide-react";
 
 import { fieldErrorClass, inputClass, labelClass, textareaClass } from "@/components/admin/form-styles";
@@ -15,6 +15,7 @@ import {
   type EligibleInstructor,
   type HistoryWriteState,
 } from "@/lib/admin/session-history-detail";
+import { quickEditPanelPosition } from "@/lib/admin/quick-edit-position";
 import { cn } from "@/lib/utils";
 
 type Role = "LEAD" | "ASSISTANT" | null;
@@ -211,6 +212,23 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
     }
   };
 
+  const [panelStyle, setPanelStyle] = useState<CSSProperties | undefined>(undefined);
+  useLayoutEffect(() => {
+    if (!open) return;
+    const place = () => {
+      const trigger = triggerRef.current;
+      if (!trigger || window.innerWidth < 640) return setPanelStyle(undefined);
+      setPanelStyle(quickEditPanelPosition(trigger.getBoundingClientRect(), { width: window.innerWidth, height: window.innerHeight }));
+    };
+    place();
+    window.addEventListener("resize", place);
+    window.addEventListener("scroll", place, true);
+    return () => {
+      window.removeEventListener("resize", place);
+      window.removeEventListener("scroll", place, true);
+    };
+  }, [open]);
+
   return (
     <div className="relative">
       <button
@@ -235,7 +253,9 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
             role="dialog"
             aria-modal="false"
             aria-label={`Instrutores — ${sessionLabel}`}
-            className="fixed inset-x-0 bottom-0 z-[90] max-h-[85dvh] overflow-y-auto rounded-t-3xl bg-white p-5 shadow-soft sm:absolute sm:inset-x-auto sm:bottom-auto sm:left-0 sm:top-full sm:mt-2 sm:max-h-[32rem] sm:w-[22rem] sm:rounded-2xl sm:border sm:border-ink/10"
+            style={panelStyle}
+            data-history-instructor-panel
+            className="fixed inset-x-0 bottom-0 z-[90] max-h-[85dvh] overflow-y-auto overscroll-contain rounded-t-3xl bg-white p-5 pb-0 shadow-soft sm:inset-x-auto sm:rounded-2xl sm:border sm:border-ink/10"
           >
             <div className="flex items-start justify-between gap-3">
               <div>
@@ -248,7 +268,7 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
             </div>
 
             {loading ? (
-              <p className="mt-4 flex items-center gap-2 text-sm text-ink/60" role="status"><Loader2 className="size-4 animate-spin" aria-hidden />Carregando instrutores…</p>
+              <p className="mb-5 mt-4 flex items-center gap-2 text-sm text-ink/60" role="status"><Loader2 className="size-4 animate-spin" aria-hidden />Carregando instrutores…</p>
             ) : (
               <>
                 {unknown ? (
@@ -283,7 +303,7 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
                   </label>
                 ) : null}
 
-                <ul className="mt-3 space-y-1" aria-label="Instrutores elegíveis">
+                <ul className="mt-3 max-h-56 space-y-1 overflow-y-auto overscroll-contain" aria-label="Instrutores elegíveis">
                   {options.map((person) => {
                     const checked = selected.has(person.userId);
                     return (
@@ -331,7 +351,7 @@ export function InstructorQuickEdit({ sessionId, sessionLabel, instructors, revi
 
                 {error ? <p className={fieldErrorClass} role="alert">{error}</p> : null}
 
-                <div className="mt-4 flex justify-end gap-2">
+                <div className="sticky bottom-0 -mx-5 mt-4 flex justify-end gap-2 border-t border-ink/10 bg-white px-5 py-3">
                   <Button type="button" size="sm" variant="ghost" onClick={close} disabled={saving}>{stale ? "Fechar" : "Cancelar"}</Button>
                   <Button type="button" size="sm" onClick={save} disabled={saving || !hasChanges || base.revision === null}>
                     {saving ? <Loader2 className="size-4 animate-spin" aria-hidden /> : <Check className="size-4" aria-hidden />}
