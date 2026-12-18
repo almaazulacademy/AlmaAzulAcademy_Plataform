@@ -16,6 +16,7 @@ import { applyMigration, fullDatabase, migrationFiles } from "./support/full-dat
 type Row = Record<string, any>;
 
 const MIGRATION = "202612110001_session_history_foundation.sql";
+const TOTALS_FIX = "202612180001_session_history_totals_check_definer.sql";
 const PREVIOUS = migrationFiles()[migrationFiles().indexOf(MIGRATION) - 1];
 const read = (path: string) => readFileSync(new URL(`../supabase/${path}`, import.meta.url), "utf8");
 const PREFLIGHT = read("diagnostics/session_history_foundation_preflight.sql");
@@ -141,6 +142,9 @@ test("migration reaplicada sobre ela mesma não muda nada", async () => {
   const db = await fullDatabase();
   const before = await diagnose(db, PREFLIGHT.replace(/and p\.oid not in \(select oid from new_functions\)/, "").replace(/and c\.table_name not in \(select name from new_tables\)/, "").replace(/and c\.relname not in \(select name from new_tables\)/, ""));
   await applyMigration(db, MIGRATION);
+  // Reaplicar a F1 recria as funções com create or replace; a correção de 18/12
+  // (conferência de totais como dono) é reaplicada junto, como numa reinstalação.
+  await applyMigration(db, TOTALS_FIX);
   const after = await diagnose(db, PREFLIGHT.replace(/and p\.oid not in \(select oid from new_functions\)/, "").replace(/and c\.table_name not in \(select name from new_tables\)/, "").replace(/and c\.relname not in \(select name from new_tables\)/, ""));
   for (const key of ["LINHA_DE_BASE_FUNCOES", "LINHA_DE_BASE_TABELAS", "LINHA_DE_BASE_PRIVILEGIOS_E_RLS", "LINHA_DE_BASE_GATILHOS_E_POLITICAS"]) {
     assert.equal(after[key].result, before[key].result, key);

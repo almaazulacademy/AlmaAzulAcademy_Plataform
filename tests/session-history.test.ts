@@ -257,7 +257,8 @@ test("funções novas: só as 8 RPCs executáveis pela service role; nenhuma por
   for (const f of functions) {
     assert.equal(f.anon, false, f.signature);
     assert.equal(f.authenticated, false, f.signature);
-    assert.ok((f.config ?? []).includes("search_path=public"), `search_path de ${f.signature}`);
+    // public; a conferência de totais (migration 202612180001) usa public, pg_temp.
+    assert.ok((f.config ?? []).some((c: string) => /^search_path=public(, pg_temp)?$/.test(c)), `search_path de ${f.signature}`);
   }
   for (const f of functions.filter((f) => f.service)) assert.equal(f.definer, true, f.signature);
 });
