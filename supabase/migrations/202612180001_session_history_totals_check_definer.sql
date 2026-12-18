@@ -19,7 +19,7 @@
 begin;
 
 alter function public.session_operational_snapshot_totals_check() security definer;
-alter function public.session_operational_snapshot_totals_check() set search_path = public;
+alter function public.session_operational_snapshot_totals_check() set search_path = public, pg_temp;
 revoke all on function public.session_operational_snapshot_totals_check() from public, anon, authenticated, service_role;
 
 commit;

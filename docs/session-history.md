@@ -908,7 +908,7 @@ histórico. O PGlite e o PostgreSQL do CI rodam o gatilho adiado com o papel que
 enfileirou o evento, por isso os testes passavam.
 
 Correção (migration `202612180001`): a função `session_operational_snapshot_totals_check`
-passa a ser `SECURITY DEFINER` com `search_path` fixo. Mesma regra; nenhum
+passa a ser `SECURITY DEFINER` com `search_path = public, pg_temp` (todos os objetos da função são qualificados por `public.`). Mesma regra; nenhum
 privilégio novo. O teste `tests/session-history-deferred-triggers.test.ts` confere
 no catálogo que todo gatilho adiado das tabelas do histórico roda como o dono e
 que os papéis da API seguem sem acesso direto (sem a migration, ele falha).
