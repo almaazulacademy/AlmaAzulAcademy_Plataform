@@ -301,6 +301,27 @@ quando um agendamento simplesmente não roda):
 O monitor recebe só uma requisição sem conteúdo; não recebe dados. Ele é um
 serviço externo a contratar (gratuito) **na ativação**, com aprovação.
 
+### 6.0 Guardas antes do envio (custo e credencial)
+
+O `backup.sh` para — sem enviar e **sem apagar nada** — e o workflow avisa o
+monitor na hora (`/fail`) quando:
+
+| Código | Guarda | Quando |
+| --- | --- | --- |
+| 10 | `GUARDA_CRON` | a credencial `backup_leitura` é dona de algum job no `pg_cron` (ou não deu para conferir). O `pg_read_all_data` dá acesso ao schema `cron`; um job seria persistência indevida |
+| 11 | `GUARDA_ARMAZENAMENTO` indeterminado | não foi possível medir o consumo do bucket (falha de comunicação, credencial). Nunca supõe zero |
+| 12 | `GUARDA_ARMAZENAMENTO` bloqueio | consumo atual do bucket **+ o novo backup** passaria de **8 GB** |
+
+A partir de **5 GB** o backup segue, mas um segundo monitor
+(`BACKUP_STORAGE_ALERT_URL`) recebe `/fail` e avisa por e-mail. O consumo é
+medido duas vezes: antes de exportar (não carrega a produção à toa) e depois de
+cifrar, com o tamanho real. Execuções simultâneas não disputam o limite porque o
+workflow roda uma por vez (`concurrency: backup-producao`).
+
+**Limite honesto:** isso controla só os envios do backup. Não é um teto de
+cobrança da conta Cloudflare — para isso há o alerta financeiro da própria
+Cloudflare.
+
 ### 6.1 O que o registro de recuperação afirma — e o que não afirma
 
 Cada conferência tem o nome exato do que verifica; todas precisam dar `ok`

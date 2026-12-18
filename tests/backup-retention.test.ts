@@ -126,6 +126,9 @@ test("workflow de produção nasce desligado, sem agendamento ativo, e gera mens
   assert.doesNotMatch(wf, /set -x|echo \$\{\{ secrets/, "segredos nunca ecoados");
   assert.doesNotMatch(wf, /AGE_IDENTITY|AGE-SECRET-KEY|retention|delete-object/, "sem chave privada nem exclusão no GitHub");
   assert.match(wf, /date -u \+%d\)" = "01"/, "agendamento do dia 1 vira rótulo mensal");
+  assert.match(wf, /concurrency:\s*\n\s*group: backup-producao/, "uma execução por vez: as guardas de armazenamento não disputam entre si");
+  assert.match(wf, /- name: Aviso de falha\s*\n\s*if: failure\(\)[\s\S]*?\$\{HEARTBEAT_URL%\/\}\/fail/, "falha ou bloqueio avisa o monitor na hora");
+  assert.match(wf, /- name: Alerta de armazenamento\s*\n\s*if: success\(\)[\s\S]*?steps\.backup\.outputs\.alerta_armazenamento[\s\S]*?\/fail/, "5 GB avisa um segundo monitor");
   const script = readFileSync(join(import.meta.dirname, "..", "scripts", "backup", "backup.sh"), "utf8");
   assert.doesNotMatch(script, /set -x|AGE-SECRET-KEY|--identity/, "o backup só conhece a chave pública");
 });

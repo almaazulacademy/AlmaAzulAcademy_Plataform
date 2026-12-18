@@ -15,7 +15,7 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, appendFileSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -47,6 +47,16 @@ export const SUPABASE_EXTRA = `
 `;
 
 type Run = { status: number; stdout: string; stderr: string; ms: number };
+function shAsync(script: string, env: Record<string, string>): Promise<Run> {
+  return new Promise((resolve) => {
+    const child = spawn("bash", [join(SCRIPTS, script)], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env } as unknown as NodeJS.ProcessEnv });
+    let stdout = ""; let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    child.on("close", (status) => resolve({ status: status ?? -1, stdout, stderr, ms: 0 }));
+  });
+}
+
 function sh(script: string, env: Record<string, string>): Run {
   const t0 = Date.now();
   const r = spawnSync("bash", [join(SCRIPTS, script)], { env: { PATH: process.env.PATH ?? "", HOME: process.env.HOME ?? "", ...env } as unknown as NodeJS.ProcessEnv, encoding: "utf8" });
@@ -258,7 +268,7 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   // 5. Falhas na geração: nenhuma deixa manifesto nem objeto para trás.
   const before = objects();
   const failures: [string, Record<string, string>, RegExp][] = [
-    ["origem inacessível", { ...base, SOURCE_DB_URL: source.url.replace(/\/[^/]+$/, "/nao_existe") }, /etapa=snapshot/],
+    ["origem inacessível", { ...base, SOURCE_DB_URL: source.url.replace(/\/[^/]+$/, "/nao_existe") }, /GUARDA_CRON[\s\S]*etapa=guarda_cron/],
     ["tabela obrigatória ausente", { ...base, REQUIRED_TABLES: "public.reservations public.tabela_inexistente" }, /tabela_inexistente/],
     ["dump pequeno demais", { ...base, MIN_DUMP_BYTES: "999999999" }, /pequeno demais/],
     ["chave pública inválida", { ...base, AGE_RECIPIENT: "age1invalida" }, /etapa=criptografia/],
@@ -269,10 +279,53 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
     const run = sh("backup.sh", env);
     assert.notEqual(run.status, 0, `${label}: precisa falhar`);
     assert.match(run.stderr, expected, label);
-    assert.match(run.stderr, /BACKUP_FALHOU|inválid|precisa/, label);
+    assert.match(run.stderr, /BACKUP_FALHOU|GUARDA_|inválid|precisa/, label);
     assert.doesNotMatch(run.stderr, /FATAL|ERROR:|pg_dump:|pg_restore:|psql:|age:|postgres:\/\//, `${label}: só mensagens do script, nada do texto das ferramentas`);
     assert.deepEqual(objects(), before, `${label}: nada novo fica no destino`);
   }
+
+  // 5b. Guardas: cron da credencial, consumo indeterminado, bloqueio e alerta.
+  // Nenhuma apaga nada; as que param saem antes de qualquer envio.
+  const usage = () => objects().reduce((n, f) => n + statSync(join(dir, "destino", f)).size, 0);
+  await src.query(`insert into cron.job (jobid, jobname, schedule, command) values (99, 'persistencia', '* * * * *', 'select 1')`);
+  const cronRun = sh("backup.sh", base);
+  assert.equal(cronRun.status, 10, cronRun.stderr);
+  assert.match(cronRun.stderr, /GUARDA_CRON/);
+  assert.deepEqual(objects(), before, "guarda de cron: nada enviado");
+  await src.query(`delete from cron.job where jobid = 99`);
+
+  const undetermined = sh("backup.sh", { ...base, BACKUP_TEST_FAULT: "consumo_indeterminado" });
+  assert.equal(undetermined.status, 11, undetermined.stderr);
+  assert.match(undetermined.stderr, /consumo do destino indeterminado/);
+  assert.deepEqual(objects(), before, "consumo indeterminado: nada enviado, nada apagado");
+
+  const blocked = sh("backup.sh", { ...base, BACKUP_LIMITE_BLOQUEIO_BYTES: String(usage() + 1) });
+  assert.equal(blocked.status, 12, blocked.stderr);
+  assert.match(blocked.stderr, /bloqueado[\s\S]*backups existentes preservados/);
+  assert.deepEqual(objects(), before, "bloqueio: backups existentes intactos e nada novo");
+
+  const preBlocked = sh("backup.sh", { ...base, BACKUP_LIMITE_BLOQUEIO_BYTES: String(Math.max(usage() - 1, 0)) });
+  assert.equal(preBlocked.status, 12, "já acima do limite: bloqueia antes de exportar");
+  assert.deepEqual(objects(), before);
+
+  // Alerta (5 GB, aqui 1 byte) não impede o backup e sinaliza ao workflow.
+  const alertDir = mkdtempSync(join(tmpdir(), "alma-alerta-"));
+  const ghOutput = join(alertDir, "github_output");
+  const alerted = sh("backup.sh", { ...base, BACKUP_DEST: `file://${join(alertDir, "destino")}`, BACKUP_LIMITE_ALERTA_BYTES: "1", GITHUB_OUTPUT: ghOutput, RUN_ID: "alerta" });
+  assert.equal(alerted.status, 0, alerted.stderr);
+  assert.match(alerted.stdout, /ALERTA_ARMAZENAMENTO consumo=0 novo=\d+/);
+  assert.match(readFileSync(ghOutput, "utf8"), /^alerta_armazenamento=1$/m);
+
+  // Execuções simultâneas: nomes distintos, nenhuma sobrescreve a outra, e as
+  // duas passam pelas guardas. O limite com folga de uma só execução é
+  // garantido pelo workflow (concurrency: backup-producao, sem cancelar).
+  const concDir = mkdtempSync(join(tmpdir(), "alma-simultaneo-"));
+  const concEnv = (id: string) => ({ ...base, BACKUP_DEST: `file://${join(concDir, "destino")}`, RUN_ID: id });
+  const [c1, c2] = await Promise.all([shAsync("backup.sh", concEnv("simultaneo-1")), shAsync("backup.sh", concEnv("simultaneo-2"))]);
+  assert.equal(c1.status, 0, c1.stderr);
+  assert.equal(c2.status, 0, c2.stderr);
+  const concObjects = (readdirSync(join(concDir, "destino"), { recursive: true }) as string[]).filter((f) => /\.(age|json)$/.test(f));
+  assert.equal(concObjects.length, 4, "dois backups completos, cada um com objeto e manifesto");
 
   // 6. Recusas da restauração.
   const tampered = `file://${join(dir, "adulterado")}`;

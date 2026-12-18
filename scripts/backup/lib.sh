@@ -73,6 +73,36 @@ show_masked_errors() {
   done
 }
 
+# Consumo atual do destino em bytes (todos os objetos do bucket, inclusive
+# incompletos). Falha — em vez de supor zero — se não conseguir medir.
+bucket_usage_bytes() {
+  if [ "${BACKUP_TEST_FAULT:-}" = "consumo_indeterminado" ] && [ "${BACKUP_DEST#file://}" != "$BACKUP_DEST" ]; then return 1; fi
+  case "$BACKUP_DEST" in
+    file://*)
+      local d="${BACKUP_DEST#file://}"
+      [ -d "$d" ] || { echo 0; return 0; }
+      local f; find "$d" -type f | while IFS= read -r f; do file_size "$f"; done | awk '{s+=$1} END{printf "%d\n", s+0}' ;;
+    s3://*)
+      local out
+      out=$(aws s3api list-objects-v2 --endpoint-url "${S3_ENDPOINT_URL:?}" --bucket "$(s3_bucket)" \
+              --query 'Contents[].Size' --output text 2> "$WORK/err.consumo") || return 1
+      printf '%s\n' "$out" | tr '\t' '\n' | awk '$1=="None"||$1==""{next} $1!~/^[0-9]+$/{bad=1} {s+=$1} END{if(bad) exit 1; printf "%d\n", s+0}' ;;
+    *) return 2 ;;
+  esac
+}
+
+# Decisão de armazenamento: storage_decision <consumo> <novo> <alerta> <bloqueio>
+# -> "ok" | "alerta" | "bloqueio" | "indeterminado". O total considera o novo
+# backup; bloqueia só ACIMA do limite. Entrada não numérica é indeterminada.
+storage_decision() {
+  local cur="$1" new="$2" alert="$3" block="$4"
+  for n in "$cur" "$new" "$alert" "$block"; do [[ "$n" =~ ^[0-9]+$ ]] || { echo "indeterminado"; return 0; }; done
+  local total=$(( cur + new ))
+  if [ "$total" -gt "$block" ]; then echo "bloqueio"
+  elif [ "$total" -ge "$alert" ]; then echo "alerta"
+  else echo "ok"; fi
+}
+
 remote_exists() {
   case "$BACKUP_DEST" in
     file://*) [ -e "${BACKUP_DEST#file://}/$1" ] ;;
