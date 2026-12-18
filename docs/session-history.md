@@ -897,6 +897,22 @@ e quando. Também aparecem:
   como simultâneas. A sequência só é mostrada quando o próprio dado a traz
   (revisão das observações ou versão da fotografia).
 
+### Correção de 18/12/2026 — validação recusada em produção
+
+Na primeira validação real, as três tentativas falharam com
+`permission denied for table session_operational_snapshots` (403 do PostgREST,
+500 no painel, nada gravado). Causa: os gatilhos de totais da fotografia são
+adiados para o COMMIT e, em produção (PostgreSQL 17.6), rodam com o papel corrente
+nesse momento — o `service_role` —, que por desenho não acessa as tabelas do
+histórico. O PGlite e o PostgreSQL do CI rodam o gatilho adiado com o papel que
+enfileirou o evento, por isso os testes passavam.
+
+Correção (migration `202612180001`): a função `session_operational_snapshot_totals_check`
+passa a ser `SECURITY DEFINER` com `search_path = public, pg_temp` (todos os objetos da função são qualificados por `public.`). Mesma regra; nenhum
+privilégio novo. O teste `tests/session-history-deferred-triggers.test.ts` confere
+no catálogo que todo gatilho adiado das tabelas do histórico roda como o dono e
+que os papéis da API seguem sem acesso direto (sem a migration, ele falha).
+
 ### Limitações (contratos da F1)
 
 - Na primeira entrega da F3, este documento dizia que a lista de elegíveis
