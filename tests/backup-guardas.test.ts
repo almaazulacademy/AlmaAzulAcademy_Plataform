@@ -78,3 +78,32 @@ test("falha de comunicação com o armazenamento S3 falha (não supõe zero)", {
   assert.notEqual(r.status, 0, "sem resposta do armazenamento, o consumo não pode ser determinado");
   assert.equal(r.stdout.trim(), "");
 });
+
+// Cliente aws falso: responde como o R2 às três operações de leitura usadas.
+function fakeAws(opts: { failOn?: string }) {
+  const dir = mkdtempSync(join(tmpdir(), "alma-aws-"));
+  writeFileSync(join(dir, "aws"), `#!/bin/sh
+op="$2"
+[ "$op" = "${opts.failOn ?? "-"}" ] && { echo "AccessDenied" >&2; exit 254; }
+case "$op" in
+  list-objects-v2) printf '1000\\t2000\\n' ;;
+  list-multipart-uploads) printf 'diario/a.dump.age\\tUP1\\ndiario/b.dump.age\\tUP2\\n' ;;
+  list-parts) case "$*" in *UP1*) printf '300\\t400\\n' ;; *) printf '5\\n' ;; esac ;;
+esac
+`, { mode: 0o755 });
+  return { BACKUP_DEST: "s3://alma-azul-backups", S3_ENDPOINT_URL: "http://r2.invalido", PATH: `${dir}:${process.env.PATH ?? ""}` };
+}
+
+test("consumo S3: soma objetos completos e partes de uploads multipart incompletos", () => {
+  const r = bash("bucket_usage_bytes", fakeAws({}));
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout.trim(), String(1000 + 2000 + 300 + 400 + 5));
+});
+
+for (const op of ["list-objects-v2", "list-multipart-uploads", "list-parts"]) {
+  test(`consumo S3: falha em ${op} torna o consumo indeterminado`, () => {
+    const r = bash("bucket_usage_bytes", fakeAws({ failOn: op }));
+    assert.notEqual(r.status, 0);
+    assert.equal(r.stdout.trim(), "");
+  });
+}

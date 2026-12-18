@@ -83,10 +83,20 @@ bucket_usage_bytes() {
       [ -d "$d" ] || { echo 0; return 0; }
       local f; find "$d" -type f | while IFS= read -r f; do file_size "$f"; done | awk '{s+=$1} END{printf "%d\n", s+0}' ;;
     s3://*)
-      local out
+      # Objetos completos + partes de uploads multipart em andamento (que também
+      # ocupam espaço até serem concluídos ou abortados). Qualquer falha = indeterminado.
+      local out uploads parts key id
       out=$(aws s3api list-objects-v2 --endpoint-url "${S3_ENDPOINT_URL:?}" --bucket "$(s3_bucket)" \
               --query 'Contents[].Size' --output text 2> "$WORK/err.consumo") || return 1
-      printf '%s\n' "$out" | tr '\t' '\n' | awk '$1=="None"||$1==""{next} $1!~/^[0-9]+$/{bad=1} {s+=$1} END{if(bad) exit 1; printf "%d\n", s+0}' ;;
+      uploads=$(aws s3api list-multipart-uploads --endpoint-url "$S3_ENDPOINT_URL" --bucket "$(s3_bucket)" \
+              --query 'Uploads[].[Key,UploadId]' --output text 2> "$WORK/err.consumo") || return 1
+      parts=""
+      while IFS=$'\t' read -r key id; do
+        [ -n "$key" ] && [ "$key" != "None" ] || continue
+        parts+=$'\n'$(aws s3api list-parts --endpoint-url "$S3_ENDPOINT_URL" --bucket "$(s3_bucket)" --key "$key" \
+              --upload-id "$id" --query 'Parts[].Size' --output text 2> "$WORK/err.consumo") || return 1
+      done <<< "$uploads"
+      printf '%s\n%s\n' "$out" "$parts" | tr '\t' '\n' | awk '$1=="None"||$1==""{next} $1!~/^[0-9]+$/{bad=1} {s+=$1} END{if(bad) exit 1; printf "%d\n", s+0}' ;;
     *) return 2 ;;
   esac
 }

@@ -309,8 +309,8 @@ monitor na hora (`/fail`) quando:
 | Código | Guarda | Quando |
 | --- | --- | --- |
 | 10 | `GUARDA_CRON` | a credencial `backup_leitura` é dona de algum job no `pg_cron` (ou não deu para conferir). O `pg_read_all_data` dá acesso ao schema `cron`; um job seria persistência indevida |
-| 11 | `GUARDA_ARMAZENAMENTO` indeterminado | não foi possível medir o consumo do bucket (falha de comunicação, credencial). Nunca supõe zero |
-| 12 | `GUARDA_ARMAZENAMENTO` bloqueio | consumo atual do bucket **+ o novo backup** passaria de **8 GB** |
+| 11 | `GUARDA_ARMAZENAMENTO` indeterminado | não foi possível medir o consumo do bucket — objetos completos **e partes de uploads multipart incompletos** (`list-objects-v2`, `list-multipart-uploads`, `list-parts`, todas permitidas à chave de envio). Qualquer falha de comunicação ou permissão para. Nunca supõe zero |
+| 12 | `GUARDA_ARMAZENAMENTO` bloqueio | consumo atual já acima de **8 GB** (para antes do snapshot e da exportação) ou consumo **+ o novo backup** passaria de 8 GB |
 
 A partir de **5 GB** o backup segue, mas um segundo monitor
 (`BACKUP_STORAGE_ALERT_URL`) recebe `/fail` e avisa por e-mail. O consumo é

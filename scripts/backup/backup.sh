@@ -96,10 +96,13 @@ STEP="guarda_armazenamento"
 ALERT_BYTES="${BACKUP_LIMITE_ALERTA_BYTES:-5000000000}"    # 5 GB
 BLOCK_BYTES="${BACKUP_LIMITE_BLOQUEIO_BYTES:-8000000000}"  # 8 GB
 USAGE=$(bucket_usage_bytes || echo indeterminado)
-if [ "$(storage_decision "$USAGE" 0 "$ALERT_BYTES" "$BLOCK_BYTES")" = "indeterminado" ]; then
-  echo "GUARDA_ARMAZENAMENTO: consumo do destino indeterminado. Backup interrompido antes de exportar; nada foi enviado." >&2
-  show_masked_errors "$WORK"; exit 11
-fi
+case "$(storage_decision "$USAGE" 0 "$ALERT_BYTES" "$BLOCK_BYTES")" in
+  indeterminado) echo "GUARDA_ARMAZENAMENTO: consumo do destino indeterminado. Backup interrompido antes de exportar; nada foi enviado." >&2
+                 show_masked_errors "$WORK"; exit 11 ;;
+  bloqueio) echo "GUARDA_ARMAZENAMENTO: bloqueado — consumo ${USAGE} B já passa de ${BLOCK_BYTES} B. Interrompido antes do snapshot e da exportação; backups existentes preservados." >&2
+            exit 12 ;;
+esac
+echo "guardas_ok consumo=${USAGE}"
 
 # 1. Snapshot compartilhado: a sessão fica aberta até os dois dumps terminarem.
 STEP="snapshot"

@@ -304,8 +304,21 @@ test("backup lógico: ciclo completo, falhas e restauração seletiva (dados fic
   assert.match(blocked.stderr, /bloqueado[\s\S]*backups existentes preservados/);
   assert.deepEqual(objects(), before, "bloqueio: backups existentes intactos e nada novo");
 
-  const preBlocked = sh("backup.sh", { ...base, BACKUP_LIMITE_BLOQUEIO_BYTES: String(Math.max(usage() - 1, 0)) });
-  assert.equal(preBlocked.status, 12, "já acima do limite: bloqueia antes de exportar");
+  // Já acima do limite: para ANTES do snapshot e da exportação. Prova: um
+  // pg_dump espião à frente no PATH registraria qualquer chamada.
+  const spyDir = mkdtempSync(join(tmpdir(), "alma-espiao-"));
+  const spyMark = join(spyDir, "pg_dump_chamado");
+  writeFileSync(join(spyDir, "pg_dump"), `#!/bin/sh\ntouch "${spyMark}"\nexit 1\n`, { mode: 0o755 });
+  const preBlocked = sh("backup.sh", { ...base, PATH: `${spyDir}:${process.env.PATH ?? ""}`, BACKUP_LIMITE_BLOQUEIO_BYTES: String(Math.max(usage() - 1, 0)) });
+  assert.equal(preBlocked.status, 12, preBlocked.stderr);
+  assert.match(preBlocked.stderr, /já passa de[\s\S]*antes do snapshot e da exportação/);
+  assert.doesNotMatch(preBlocked.stdout, /guardas_ok/, "não passou das guardas, logo nenhum snapshot foi aberto");
+  assert.equal(existsSync(spyMark), false, "pg_dump nunca foi chamado");
+  assert.deepEqual(objects(), before);
+  // Controle do espião: sem bloqueio ele É chamado (a prova acima não é vazia).
+  const spied = sh("backup.sh", { ...base, PATH: `${spyDir}:${process.env.PATH ?? ""}` });
+  assert.notEqual(spied.status, 0);
+  assert.equal(existsSync(spyMark), true, "o espião registra a exportação quando ela começa");
   assert.deepEqual(objects(), before);
 
   // Alerta (5 GB, aqui 1 byte) não impede o backup e sinaliza ao workflow.
