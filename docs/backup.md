@@ -1,8 +1,29 @@
 # Backup e recuperação da plataforma (F3-B)
 
-Estado: **preparado e testado só com dados fictícios. Nada está ligado em
-produção.** Não há segredo configurado, bucket criado, exportação real nem
-agendamento ativo.
+Estado (18/12/2026): **ATIVO.** Backup diário às 04:17 BRT (no dia 1, cópia
+mensal), no repositório privado `almaazulacademy/alma-azul-backups`.
+
+## Resumo de operação
+
+- **Como funciona:** GitHub Actions (repositório privado) lê a produção com a
+  role `backup_leitura` (somente leitura), cifra com a chave pública `age` e
+  envia ao R2 (`alma-azul-backups`) sem sobrescrever. Retenção pelo bucket
+  lock: `diario/` 35 dias, `mensal/` 400, `extraordinario/` 90. Nada é apagado
+  pelo GitHub.
+- **Guardas:** para se a role tiver job no cron, se o consumo do bucket não
+  puder ser medido ou se passar de 8 GB (§6.0). Nada é apagado.
+- **Avisos:** falha ou bloqueio → e-mail nativo do GitHub (execução com falha).
+  Armazenamento: log `ALERTA_ARMAZENAMENTO` a partir de 5 GB e alerta da
+  Cloudflare "R2 Storage usage above 5000000000"; orçamento da conta: alerta
+  de US$ 1. Não são teto de cobrança.
+- **Pausar:** apagar a variável `BACKUP_PRODUCAO_HABILITADO` do repositório
+  privado.
+- **Custo previsto:** ~5 MB por backup → menos de 0,5 GB no total, dentro da
+  franquia gratuita do R2 (10 GB): **US$ 0/mês**.
+- **Homologado em 18/12/2026:** 1º backup real (4,9 MB, exportação 24 s) e
+  recuperação num projeto descartável com os 6 critérios `ok` em 414 s; os
+  dados reais foram apagados do projeto descartável em seguida.
+- **Recuperar:** §7.1. A chave privada fica só com o Rudah (duas cópias).
 
 ## 1. Diagnóstico da infraestrutura (09/12/2026, somente leitura)
 
@@ -372,6 +393,16 @@ de recuperação. Manifesto sem as 12 categorias é recusado antes de restaurar.
    create schema restauracao_autorizada;
    create table restauracao_autorizada.alvo (codigo text not null, criado_em timestamptz default now());
    insert into restauracao_autorizada.alvo (codigo) values ('<código gerado agora>');
+   ```
+
+   Criar também a tabela de histórico de migrations com as colunas da
+   produção (sem ela, a restauração para sem gravar nada):
+
+   ```sql
+   create schema if not exists supabase_migrations;
+   create table if not exists supabase_migrations.schema_migrations (
+     version text primary key, statements text[], name text,
+     created_by text, idempotency_key text unique, rollback text[]);
    ```
 
 4. No Mac, com a chave privada local, rodar o `restore.sh` (o Claude Code
