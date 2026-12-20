@@ -19,6 +19,7 @@ import {
   CAPSULA_BAR_CAPACITY,
   experienceModalities,
   LAGO_NORTE_CAPACITY,
+  modalityAvailability,
   WEEKDAY_TEXT,
   WEEKDAY_TITLE,
   WEEKEND_TEXT,
@@ -167,7 +168,8 @@ test("formatos aprovados: 60 min/R$ 60 e 90 min/R$ 70; Lago Norte 24 vagas, Cáp
   for (const [slug, capacity, weekdaySchedule, weekendSchedule] of [
     ["remada-sunset", 24, "Segundas, quartas e sextas, às 17h30", "Domingos, às 17h"],
     ["remada-nascer-do-sol", 24, "Segundas, quartas e sextas, às 5h30", "Sábados, às 5h"],
-    ["remada-sunset-concha-acustica", 12, "Segunda a sexta, às 17h30", "Sábados e domingos, às 17h"],
+    // Sem programação fixa: dias e horários vêm das turmas abertas.
+    ["remada-sunset-concha-acustica", 12, null, null],
   ] as const) {
     const config = experienceModalities(slug)!;
     assert.equal(config.capacity, capacity, slug);
@@ -179,6 +181,45 @@ test("formatos aprovados: 60 min/R$ 60 e 90 min/R$ 70; Lago Norte 24 vagas, Cáp
   // Experiências sem turma de dia de semana não ganham o formato de 1 hora.
   assert.equal(experienceModalities("imersao-paranoa"), null);
   assert.equal(experienceModalities("rota-ermida-ponte-jk"), null);
+});
+
+test("Sunset do Cápsula Bar: texto atemporal, sem dia nem horário fixo", () => {
+  const { items } = experienceModalities("remada-sunset-concha-acustica")!;
+  assert.deepEqual(items.map((item) => item.eyebrow), ["Formato de 1 hora", "Formato de 1h30"]);
+  for (const item of items) {
+    assert.equal(item.schedule, null);
+    assert.doesNotMatch(`${item.eyebrow} ${item.title} ${item.text}`, /segunda|ter[çc]a|quarta|quinta|sexta|s[áa]bado|domingo|semana|às \d|R\$/i);
+  }
+});
+
+test("Sunset do Cápsula Bar: valor e disponibilidade vêm das turmas de dezembro e de janeiro", () => {
+  const [short, long] = experienceModalities("remada-sunset-concha-acustica")!.items;
+  const december = summarizeModalities([
+    session("2026-12-21T17:30", 60, 6000), // segunda
+    session("2026-12-25T17:00", 90, 7000), // sexta, Natal
+    session("2026-12-30T17:00", 90, 7000), // quarta de 1h30: o formato não depende do dia
+  ]);
+  const january = summarizeModalities([
+    session("2027-01-05T17:30", 60, 6000), // terça
+    session("2027-01-07T17:30", 60, 6000), // quinta
+    session("2027-01-09T17:00", 90, 7000), // sábado
+    session("2027-01-10T17:00", 90, 7000), // domingo
+  ]);
+  for (const groups of [december, january]) {
+    assert.deepEqual(modalityAvailability(short, groups), { open: true, pricesCents: [6000] });
+    assert.deepEqual(modalityAvailability(long, groups), { open: true, pricesCents: [7000] });
+  }
+  // Preço novo na sessão aparece sem mudar o código; sem turma, nenhum valor é prometido.
+  const changed = summarizeModalities([session("2027-02-02T17:30", 60, 6500), session("2027-02-04T17:30", 60, 6000)]);
+  assert.deepEqual(modalityAvailability(short, changed), { open: true, pricesCents: [6000, 6500] });
+  assert.deepEqual(modalityAvailability(long, changed), { open: false, pricesCents: [] });
+});
+
+test("Lago Norte: formato continua ligado à duração e ao preço aprovados", () => {
+  const [weekday] = experienceModalities("remada-sunset")!.items;
+  assert.deepEqual(modalityAvailability(weekday, [{ durationMinutes: 60, priceCents: 6000 }]), { open: true, pricesCents: [6000] });
+  assert.deepEqual(modalityAvailability(weekday, [{ durationMinutes: 60, priceCents: 6500 }]), { open: false, pricesCents: [6000] });
+  assert.deepEqual(modalityAvailability(weekday, []), { open: false, pricesCents: [6000] });
 });
 
 test("Nascer do Sol: some o 6h, a chegada às 5h50 e as 28 pessoas", () => {
