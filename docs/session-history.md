@@ -1,4 +1,4 @@
-# Histórico de Experiências — fundação de banco (F1), painel (F2) e detalhamento (F3)
+# Histórico de Experiências — fundação de banco (F1), painel (F2), detalhamento (F3) e validação em lote (F4-A)
 
 Estado: **F1 aplicada em produção em 08/12/2026** (ver
 [Implantação da F1](#implantação-da-f1-08122026)). **F2** (listagem em
@@ -683,7 +683,8 @@ novo. Medição com volume sintético em `tests/session-history-admin.test.ts`.
 **Sem migration e sem mudança em funções SQL.** A F3 usa só os contratos da F1:
 `admin_session_history_detail`, `admin_session_history_eligible_instructors`,
 `admin_session_instructors_set`, `admin_session_outcome_record` e
-`admin_session_notes_update`. As RPCs de lote não têm tela nem rota.
+`admin_session_notes_update`. As RPCs de lote não são usadas
+pela F3; a de situação ganhou tela na [F4-A](#f4-a).
 
 ### Flags
 
@@ -1111,3 +1112,82 @@ A regra comercial está certa e não mudou. Só as fixtures passaram a usar
 - reproduz a falha com a fixture antiga e mostra que a nova vence o cupom de fato;
 - confere as bordas da meia-noite em UTC e em Brasília;
 - garante que o arquivo não volte a usar `current_date`.
+
+<a id="f4-a"></a>
+## Validação em lote (F4-A)
+
+**Sem migration e sem mudança em funções SQL.** Usa a listagem da F1
+(`admin_session_history_list`) e a RPC de lote da F1
+(`admin_session_outcome_batch`). O lote de instrutores
+(`admin_session_instructors_batch`) continua sem tela nem rota: é assunto da
+F4-B e da F4-C.
+
+### Flag e tamanho do lote
+
+| Variável | Efeito | Padrão |
+| --- | --- | --- |
+| `SESSION_HISTORY_BATCH_ENABLED` | liga a tela, as rotas e o botão "Validar em lote" | desligada |
+| `SESSION_HISTORY_BATCH_MAX_SIZE` | máximo de experiências por lote (1 a 100) | **5** |
+
+A flag exige também as três da F2/F3 (listagem, detalhe e escrita). Um valor
+inválido de tamanho volta para 5: nunca aumenta o limite. O limite é conferido
+no servidor, não só na tela.
+
+### Rotas (só ADMIN; 404 sem as flags)
+
+| Método e rota | O que faz |
+| --- | --- |
+| `GET /admin/historico/validar-lote` | tela; todo o histórico por padrão |
+| `POST /api/admin/session-history/batch/preview` | números, avisos e sugestão; não grava |
+| `POST /api/admin/session-history/batch/apply` | grava o lote confirmado |
+
+### Grupos
+
+| Grupo | Critério | No lote |
+| --- | --- | --- |
+| Com presença | presentes > 0 | sugere "Realizada" |
+| Sem reservas confirmadas | nenhuma reserva confirmada | sugere "Não realizada", com motivo |
+| Reservas sem presença | reserva confirmada, nenhum presente | **não entra**: link para validar na página da experiência |
+| Já validadas | situação registrada | não entra; identificada com selo |
+
+O terceiro grupo inclui a turma em que só foram registradas ausências. Turmas
+canceladas no cadastro, em andamento ou futuras não aparecem.
+
+O motivo "Sem participantes" só vem preenchido quando nenhuma reserva saiu da
+turma. Se houve transferência, Stand-by ou cancelamento, o ADMIN escolhe.
+
+### Regras conferidas no servidor antes de gravar
+
+1. `confirmed: true` e só as chaves do contrato; a revisão esperada é sempre 0,
+   definida no servidor (o lote só faz a primeira validação).
+2. Um ensaio na RPC com as mesmas impressões digitais. Se algo mudou, ou se a
+   turma já foi validada: 409 com a lista das turmas.
+3. Só grava "Realizada" com presença e "Não realizada" sem reservas
+   confirmadas; o resto responde 422.
+4. A gravação repete a impressão digital. Uma mudança entre o ensaio e a
+   gravação faz a RPC recusar tudo (`BATCH_REJECTED`).
+
+O lote é **uma transação: grava tudo ou nada**. Por isso o progresso na tela
+mostra etapas (conferir, gravar, reler) e não uma contagem por turma. Se a
+resposta se perder, a tela relê o banco e diz o que aconteceu; nunca repete o
+pedido sozinha. O resumo final traz o `batchId`, o mesmo das fotografias e da
+auditoria.
+
+### Avisos
+
+Transferidas, Stand-by, aguardando reagendamento e participantes sem registro
+vêm da prévia da F1. As reservas canceladas são contadas à parte, lendo só o id
+da turma. Se essa contagem falhar, a prévia falha: o aviso não some em silêncio.
+
+### Desligar e reverter
+
+Apagar a flag e publicar de novo. As validações já gravadas continuam válidas;
+uma correção é feita na página da experiência, com motivo (F3).
+
+### Evidências
+
+- `tests/session-history-batch.test.ts`: regras, URL, grupos, avisos, permissões,
+  tudo ou nada, recusas e dados comerciais intactos (PGlite, RPCs reais).
+- `tests/session-history-batch-concurrency.test.ts` (PostgreSQL real,
+  obrigatório no CI): lotes simultâneos em ordem inversa, check-in aberto
+  durante o lote e lote de 100 turmas.

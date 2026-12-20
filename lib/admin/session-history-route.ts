@@ -2,7 +2,9 @@ import { NextResponse } from "next/server";
 
 import { authorizeAdminApi, isSessionHistoryAdminEnabledForApi, isSameOriginRequest } from "@/lib/admin/http";
 import type { HistoryRpc } from "@/lib/admin/session-history-data";
-import type { HandlerResult, HistoryHandlerDeps } from "@/lib/admin/session-history-handlers";
+import { fetchCancelledCounts, type CancelledReader } from "@/lib/admin/session-history-batch-data";
+import type { BatchHandlerDeps } from "@/lib/admin/session-history-batch-handlers";
+import type { HandlerResult } from "@/lib/admin/session-history-handlers";
 import { getSupabaseAdminClient } from "@/lib/supabase/server";
 
 const NO_STORE = { "cache-control": "no-store" };
@@ -16,7 +18,7 @@ const NO_STORE = { "cache-control": "no-store" };
 export async function runHistoryRoute(
   request: Request,
   options: { write: boolean },
-  handler: (deps: HistoryHandlerDeps) => Promise<HandlerResult>,
+  handler: (deps: BatchHandlerDeps) => Promise<HandlerResult>,
 ) {
   if (!isSessionHistoryAdminEnabledForApi()) {
     return NextResponse.json({ message: "Recurso não disponível." }, { status: 404, headers: NO_STORE });
@@ -30,6 +32,11 @@ export async function runHistoryRoute(
   if (!client) return NextResponse.json({ message: "Supabase não configurado." }, { status: 503, headers: NO_STORE });
   const rpc: HistoryRpc = (name, args) => (client.rpc as unknown as HistoryRpc)(name, args);
   const { userId, role } = authorization.context.profile;
-  const result = await handler({ rpc, actor: { userId, role } });
+  const result = await handler({
+    rpc,
+    actor: { userId, role },
+    // Só o lote usa: contagem de reservas canceladas, sem dado de cliente.
+    cancelledCounts: (sessionIds) => fetchCancelledCounts(client as unknown as CancelledReader, sessionIds),
+  });
   return NextResponse.json(result.body, { status: result.status, headers: NO_STORE });
 }
