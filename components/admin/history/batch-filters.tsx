@@ -6,8 +6,9 @@ import { Filter, LoaderCircle, Search, X } from "lucide-react";
 import { inputClass, labelClass } from "@/components/admin/form-styles";
 import { buttonVariants } from "@/components/ui/button";
 import { adminExperienceLabel, experiencesInBase } from "@/lib/admin/base-filter";
-import { HISTORY_PERIOD_PARAMS, type HistoryPeriod } from "@/lib/admin/session-history";
+import { HISTORY_PERIOD_PARAMS, type HistoryInstructorOption, type HistoryPeriod } from "@/lib/admin/session-history";
 import { SESSION_HISTORY_BATCH_PATH, batchHref, type BatchFilters } from "@/lib/admin/session-history-batch";
+import { SESSION_HISTORY_RECOVERY_PATH, recoveryHref, type RecoveryFilters } from "@/lib/admin/session-history-recovery";
 import type { AdminBase, AdminExperience } from "@/lib/admin/types";
 
 const PERIODS: [HistoryPeriod, string][] = [
@@ -17,13 +18,14 @@ const PERIODS: [HistoryPeriod, string][] = [
   ["CUSTOM", "Período personalizado"],
 ];
 
-/** Filtros do lote (período, base e experiência). A situação é escolhida nos grupos. Navegação de documento, como no resto do histórico. */
-export function BatchFiltersForm({ filters, bases, experiences, currentMonth }: {
-  filters: BatchFilters;
+/** Filtros dos lotes (período, base e experiência; instrutor só na recuperação). O grupo é escolhido nos cartões. Navegação de documento, como no resto do histórico. */
+export function BatchFiltersForm({ target, bases, experiences, currentMonth }: {
+  target: { kind: "outcome"; filters: BatchFilters } | { kind: "recovery"; filters: RecoveryFilters; instructors: HistoryInstructorOption[] };
   bases: AdminBase[];
   experiences: AdminExperience[];
   currentMonth: string;
 }) {
+  const { filters } = target;
   const [draft, setDraft] = useState({ ...filters.history, month: filters.history.month || currentMonth });
   const [pending, setPending] = useState(false);
   const set = (patch: Partial<typeof draft>) => setDraft((current) => ({ ...current, ...patch }));
@@ -33,11 +35,13 @@ export function BatchFiltersForm({ filters, bases, experiences, currentMonth }: 
     event.preventDefault();
     if (pending) return;
     setPending(true);
-    window.location.assign(batchHref({ group: filters.group, history: draft }));
+    window.location.assign(target.kind === "recovery"
+      ? recoveryHref({ group: target.filters.group, history: draft })
+      : batchHref({ group: target.filters.group, history: draft }));
   };
 
   return (
-    <form onSubmit={apply} autoComplete="off" className="mt-8 rounded-3xl border border-ink/10 bg-white p-5 sm:p-6" aria-label="Filtros da validação em lote" aria-busy={pending}>
+    <form onSubmit={apply} autoComplete="off" className="mt-8 rounded-3xl border border-ink/10 bg-white p-5 sm:p-6" aria-label={target.kind === "recovery" ? "Filtros da recuperação de instrutores" : "Filtros da validação em lote"} aria-busy={pending}>
       <div className="flex items-center gap-2"><Filter className="size-4 text-lake" aria-hidden /><h2 className="text-sm font-semibold">Filtros</h2></div>
       <div className="mt-5 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <label>
@@ -85,10 +89,19 @@ export function BatchFiltersForm({ filters, bases, experiences, currentMonth }: 
             {experienceOptions.map((experience) => <option key={experience.id} value={experience.id}>{adminExperienceLabel(experience)}</option>)}
           </select>
         </label>
+        {target.kind === "recovery" ? (
+          <label>
+            <span className={labelClass}>Instrutor</span>
+            <select value={draft.instructorId} onChange={(event) => set({ instructorId: event.target.value })} className={inputClass}>
+              <option value="">Todos</option>
+              {target.instructors.map((item) => <option key={item.userId} value={item.userId}>{item.displayName}{item.role === "ADMIN" ? " (administrador)" : ""}{item.isActive ? "" : " (desativado)"}</option>)}
+            </select>
+          </label>
+        ) : null}
       </div>
       <div className="mt-5 flex flex-wrap items-center justify-end gap-3">
         {pending ? <span className="mr-auto inline-flex items-center gap-2 text-sm text-ink/55" role="status"><LoaderCircle className="size-4 animate-spin" aria-hidden /> Carregando…</span> : null}
-        <a href={SESSION_HISTORY_BATCH_PATH} className={buttonVariants({ variant: "ghost", size: "sm" })}><X className="size-4" aria-hidden /> Limpar filtros</a>
+        <a href={target.kind === "recovery" ? SESSION_HISTORY_RECOVERY_PATH : SESSION_HISTORY_BATCH_PATH} className={buttonVariants({ variant: "ghost", size: "sm" })}><X className="size-4" aria-hidden /> Limpar filtros</a>
         <button type="submit" disabled={pending} className={buttonVariants({ size: "sm" })}><Search className="size-4" aria-hidden /> Aplicar filtros</button>
       </div>
     </form>

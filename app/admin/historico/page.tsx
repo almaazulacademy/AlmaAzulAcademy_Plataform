@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { ChevronLeft, ChevronRight, Info, ListChecks } from "lucide-react";
+import { ChevronLeft, ChevronRight, Info, ListChecks, UserRoundSearch } from "lucide-react";
 
 import { HistoryFilters } from "@/components/admin/history/history-filters";
 import { HistoryRefreshNotice } from "@/components/admin/history/history-refresh-notice";
@@ -29,6 +29,7 @@ import {
 } from "@/lib/admin/session-history";
 import { fetchHistoryInstructorOptions, fetchSessionHistoryPage, type AdminUsersReader, type HistoryRpc } from "@/lib/admin/session-history-data";
 import { SESSION_HISTORY_BATCH_PATH, isSessionHistoryBatchEnabled } from "@/lib/admin/session-history-batch";
+import { SESSION_HISTORY_RECOVERY_PATH, isInstructorRecoveryEnabled } from "@/lib/admin/session-history-recovery";
 import type { AdminBase, AdminExperience } from "@/lib/admin/types";
 import { getSupabaseAdminClient } from "@/lib/supabase/server";
 
@@ -144,13 +145,19 @@ export default async function AdminHistoryPage({ searchParams }: { searchParams:
   // F3: editor rápido só para ADMIN com a escrita ligada; link de detalhe com o detalhamento ligado.
   const canEditInstructors = isSessionHistoryWriteEnabled() && canWriteSessionHistory(context.profile.role);
   const canValidateBatch = isSessionHistoryBatchEnabled() && canWriteSessionHistory(context.profile.role);
+  const canRecover = isInstructorRecoveryEnabled() && canWriteSessionHistory(context.profile.role);
   const detailReturnPath = isSessionHistoryDetailEnabled() ? historyHref(filters, { page: filters.page }) : null;
 
   return (
     <div>
       <AdminPageHeader
         eyebrow="Operação" title={TITLE} description={DESCRIPTION}
-        action={canValidateBatch ? <a href={SESSION_HISTORY_BATCH_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}><ListChecks className="size-4" aria-hidden /> Validar em lote</a> : undefined}
+        action={canValidateBatch || canRecover ? (
+          <div className="flex flex-wrap gap-2">
+            {canRecover ? <a href={SESSION_HISTORY_RECOVERY_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}><UserRoundSearch className="size-4" aria-hidden /> Recuperar instrutores</a> : null}
+            {canValidateBatch ? <a href={SESSION_HISTORY_BATCH_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}><ListChecks className="size-4" aria-hidden /> Validar em lote</a> : null}
+          </div>
+        ) : undefined}
       />
       {filterForm}
       <Notices notices={notices} />

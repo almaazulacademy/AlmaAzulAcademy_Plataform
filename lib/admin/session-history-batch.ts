@@ -46,8 +46,11 @@ export const BATCH_HARD_LIMIT = 100;
 export const BATCH_DEFAULT_LIMIT = 5;
 
 /** `SESSION_HISTORY_BATCH_MAX_SIZE`: de 1 a 100. Ausente ou inválida = 5. */
-export function historyBatchLimit(env: Env = process.env) {
-  const raw = (env.SESSION_HISTORY_BATCH_MAX_SIZE ?? "").trim();
+export const historyBatchLimit = (env: Env = process.env) => batchLimitFrom(env.SESSION_HISTORY_BATCH_MAX_SIZE);
+
+/** Tamanho de lote vindo do ambiente (também usado pela F4-B): valor inválido nunca aumenta o limite. */
+export function batchLimitFrom(setting: string | undefined) {
+  const raw = (setting ?? "").trim();
   if (!/^\d{1,3}$/.test(raw)) return BATCH_DEFAULT_LIMIT;
   const value = Number(raw);
   return value >= 1 && value <= BATCH_HARD_LIMIT ? value : BATCH_DEFAULT_LIMIT;
@@ -131,12 +134,17 @@ export function parseBatchFilters(params: SearchParams, options: Omit<HistoryFil
   };
 }
 
+/** Filtros na URL das telas de lote, em que o padrão é todo o histórico (e não 30 dias). */
+export function historyToolSearch(history: HistoryFilters, page: number) {
+  const search = new URLSearchParams(historyHref(history, { page }).split("?")[1] ?? "");
+  if (history.period === "ALL") search.delete("periodo");
+  if (history.period === "LAST_30") search.set("periodo", "30dias");
+  return search;
+}
+
 /** Endereço canônico da tela (só ids e códigos). Mudar algo volta à primeira página. */
 export function batchHref(filters: BatchFilters, overrides: { group?: BatchGroup; page?: number } = {}) {
-  const query = historyHref(filters.history, { page: overrides.page ?? 1 }).split("?")[1] ?? "";
-  const search = new URLSearchParams(query);
-  if (filters.history.period === "ALL") search.delete("periodo");
-  if (filters.history.period === "LAST_30") search.set("periodo", "30dias");
+  const search = historyToolSearch(filters.history, overrides.page ?? 1);
   const group = overrides.group ?? filters.group;
   if (group !== "WITH_PRESENCE") search.set("grupo", GROUP_TO_PARAM[group]);
   const result = search.toString();

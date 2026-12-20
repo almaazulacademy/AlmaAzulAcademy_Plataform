@@ -728,7 +728,7 @@ export function buildTimeline(audit: DetailAuditEntry[], names: Map<string, stri
  */
 export function safeHistoryReturnPath(value: unknown): string {
   if (typeof value !== "string" || value.length > 1000) return SESSION_HISTORY_PATH;
-  if (!/^\/admin\/historico(\/validar-lote)?(\?[A-Za-z0-9\-_.~=&%+]*)?$/.test(value)) return SESSION_HISTORY_PATH;
+  if (!/^\/admin\/historico(\/validar-lote|\/recuperar-instrutores)?(\?[A-Za-z0-9\-_.~=&%+]*)?$/.test(value)) return SESSION_HISTORY_PATH;
   return value;
 }
 

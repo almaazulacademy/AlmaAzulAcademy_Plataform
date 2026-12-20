@@ -797,7 +797,7 @@ test("tela: lista sem botão próprio, links só para o detalhe, sem dado de cli
   }
   const page = source(PAGE);
   for (const match of page.matchAll(/href=\{([^}]+)\}/g)) {
-    assert.match(match[1], /SESSION_HISTORY_PATH|SESSION_HISTORY_BATCH_PATH|historyHref\(/, `link só para a própria lista: ${match[1]}`);
+    assert.match(match[1], /SESSION_HISTORY_PATH|SESSION_HISTORY_(BATCH|RECOVERY)_PATH|historyHref\(/, `link só para a própria lista: ${match[1]}`);
   }
   const filters = source("components/admin/history/history-filters.tsx");
   assert.equal((filters.match(/<button/g) ?? []).length, 1, "só o botão de aplicar filtros");
