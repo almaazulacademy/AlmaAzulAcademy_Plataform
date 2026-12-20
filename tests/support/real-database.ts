@@ -36,9 +36,9 @@ export function realDatabaseUrl(env: Record<string, string | undefined> = proces
 }
 
 export const BOOTSTRAP = `
-  do $$ begin create role anon; exception when duplicate_object then null; end $$;
-  do $$ begin create role authenticated; exception when duplicate_object then null; end $$;
-  do $$ begin create role service_role bypassrls; exception when duplicate_object then null; end $$;
+  do $$ begin create role anon; exception when duplicate_object or unique_violation then null; end $$;
+  do $$ begin create role authenticated; exception when duplicate_object or unique_violation then null; end $$;
+  do $$ begin create role service_role bypassrls; exception when duplicate_object or unique_violation then null; end $$;
   create schema auth; create table auth.users (id uuid primary key, email text);
   create function auth.uid() returns uuid language sql stable as $f$ select null::uuid $f$;
   create schema extensions; create extension pgcrypto with schema extensions;

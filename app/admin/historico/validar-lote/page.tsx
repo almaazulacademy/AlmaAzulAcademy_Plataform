@@ -73,7 +73,7 @@ export default async function AdminHistoryBatchPage({ searchParams }: { searchPa
     return (
       <div>
         {header}
-        <BatchFiltersForm key={current} filters={filters} bases={bases} experiences={experiences} currentMonth={historyCurrentMonth(now)} />
+        <BatchFiltersForm key={current} target={{ kind: "outcome", filters }} bases={bases} experiences={experiences} currentMonth={historyCurrentMonth(now)} />
         {notices.length > 0 || truncated ? (
           <p className="mt-6 flex items-start gap-2 rounded-2xl border border-amber-200 bg-amber-50 p-4 text-sm text-amber-900" role="status">
             <Info className="mt-0.5 size-4 shrink-0" aria-hidden />

@@ -1,4 +1,4 @@
-# Histórico de Experiências — fundação de banco (F1), painel (F2), detalhamento (F3) e validação em lote (F4-A)
+# Histórico de Experiências — fundação de banco (F1), painel (F2), detalhamento (F3), validação em lote (F4-A) e recuperação de instrutores (F4-B)
 
 Estado: **F1 aplicada em produção em 08/12/2026** (ver
 [Implantação da F1](#implantação-da-f1-08122026)). **F2** (listagem em
@@ -1119,8 +1119,7 @@ A regra comercial está certa e não mudou. Só as fixtures passaram a usar
 **Sem migration e sem mudança em funções SQL.** Usa a listagem da F1
 (`admin_session_history_list`) e a RPC de lote da F1
 (`admin_session_outcome_batch`). O lote de instrutores
-(`admin_session_instructors_batch`) continua sem tela nem rota: é assunto da
-F4-B e da F4-C.
+(`admin_session_instructors_batch`) é usado pela [F4-B](#f4-b).
 
 ### Flag e tamanho do lote
 
@@ -1191,3 +1190,79 @@ uma correção é feita na página da experiência, com motivo (F3).
 - `tests/session-history-batch-concurrency.test.ts` (PostgreSQL real,
   obrigatório no CI): lotes simultâneos em ordem inversa, check-in aberto
   durante o lote e lote de 100 turmas.
+
+<a id="f4-b"></a>
+## Recuperação de instrutores por check-in (F4-B)
+
+**Sem migration e sem mudança em funções SQL.** Usa a listagem e a RPC de lote
+de instrutores da F1 (`admin_session_instructors_batch`), com a origem
+`BACKFILL`, que a F1 já previa. A F4-C (planilha) não foi iniciada.
+
+### Flag e tamanho do lote
+
+| Variável | Efeito | Padrão |
+| --- | --- | --- |
+| `SESSION_HISTORY_INSTRUCTOR_RECOVERY_ENABLED` | liga a tela, as rotas e o botão "Recuperar instrutores" | desligada |
+| `SESSION_HISTORY_INSTRUCTOR_RECOVERY_MAX_SIZE` | máximo de experiências por lote (1 a 100) | **5** |
+
+Exige as flags de listagem, detalhe e escrita. É independente da flag e do
+limite da F4-A.
+
+### Rotas (só ADMIN; 404 sem as flags)
+
+| Método e rota | O que faz |
+| --- | --- |
+| `GET /admin/historico/recuperar-instrutores` | tela; todo o histórico por padrão |
+| `POST /api/admin/session-history/instructor-recovery/preview` | evidências, sugestão e quem pode ser vinculado; não grava |
+| `POST /api/admin/session-history/instructor-recovery/apply` | grava os vínculos confirmados |
+
+### Evidência e grupos
+
+A evidência é quem registrou a presença (`reservations.checked_in_by`) das
+reservas confirmadas com pelo menos um presente. Só são lidos o id da turma e o
+id de quem registrou.
+
+| Grupo | Critério | Na conferência |
+| --- | --- | --- |
+| Um instrutor | um único INSTRUCTOR registrou check-ins | vem marcado como sugestão |
+| Vários instrutores | mais de um INSTRUCTOR | ninguém vem marcado |
+| Só administrador | só quem não é INSTRUCTOR | nome como informação; ninguém vem marcado |
+| Sem evidência | nenhum check-in | não entra; fica para a F4-C |
+| Já com instrutor | há vínculo ativo | não entra |
+
+Em qualquer grupo o ADMIN pode desmarcar, marcar vários e acrescentar outros
+instrutores ativos. O papel (principal ou auxiliar) não é definido aqui.
+Experiências ainda sem situação validada podem receber instrutores.
+
+### Regras conferidas no servidor antes de gravar
+
+1. `confirmed: true`, pelo menos um instrutor por turma, só chaves do contrato.
+2. Um ensaio da RPC com a lista **vazia**: o que ela "removeria" são os vínculos
+   ativos. Se houver algum, ou se a revisão mudou: 409 e nada é gravado.
+3. Turma sem evidência de check-in: 422.
+4. A gravação leva a mesma revisão. Um vínculo criado no meio faz a RPC recusar
+   o lote inteiro. Por isso o lote nunca altera nem remove um vínculo.
+
+### Origem e auditoria
+
+Cada vínculo guarda `source = BACKFILL`, o `batch_id` e a evidência, montada no
+servidor:
+
+- quem fez check-in: `kind = CHECKIN_AUDIT`, com o número de reservas e se foi
+  instrutor ou administrador;
+- quem o ADMIN acrescentou sem ter check-in: `kind = ADMIN_NOTE`.
+
+A auditoria registra um `SESSION_INSTRUCTOR_ADDED` por vínculo, com o ator, o
+motivo "Recuperação histórica por check-in", a origem e o `batchId`.
+
+### Desligar e corrigir
+
+Apagar a flag e publicar de novo. Um vínculo errado é corrigido na página da
+experiência, com motivo (F3); o registro anterior fica no histórico.
+
+### Evidências
+
+- `tests/session-history-recovery.test.ts` (PGlite, RPCs reais).
+- `tests/session-history-recovery-concurrency.test.ts` (PostgreSQL real,
+  obrigatório no CI): lotes simultâneos, edição manual no meio do lote e lote de
+  100 turmas.

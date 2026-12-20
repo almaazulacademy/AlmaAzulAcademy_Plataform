@@ -1,10 +1,12 @@
 import { NextResponse } from "next/server";
 
 import { authorizeAdminApi, isSessionHistoryAdminEnabledForApi, isSameOriginRequest } from "@/lib/admin/http";
-import type { HistoryRpc } from "@/lib/admin/session-history-data";
+import { fetchHistoryInstructorOptions, type AdminUsersReader, type HistoryRpc } from "@/lib/admin/session-history-data";
 import { fetchCancelledCounts, type CancelledReader } from "@/lib/admin/session-history-batch-data";
 import type { BatchHandlerDeps } from "@/lib/admin/session-history-batch-handlers";
 import type { HandlerResult } from "@/lib/admin/session-history-handlers";
+import { fetchCheckins, type CheckinReader } from "@/lib/admin/session-history-recovery-data";
+import type { RecoveryHandlerDeps } from "@/lib/admin/session-history-recovery-handlers";
 import { getSupabaseAdminClient } from "@/lib/supabase/server";
 
 const NO_STORE = { "cache-control": "no-store" };
@@ -18,7 +20,7 @@ const NO_STORE = { "cache-control": "no-store" };
 export async function runHistoryRoute(
   request: Request,
   options: { write: boolean },
-  handler: (deps: BatchHandlerDeps) => Promise<HandlerResult>,
+  handler: (deps: BatchHandlerDeps & RecoveryHandlerDeps) => Promise<HandlerResult>,
 ) {
   if (!isSessionHistoryAdminEnabledForApi()) {
     return NextResponse.json({ message: "Recurso não disponível." }, { status: 404, headers: NO_STORE });
@@ -37,6 +39,9 @@ export async function runHistoryRoute(
     actor: { userId, role },
     // Só o lote usa: contagem de reservas canceladas, sem dado de cliente.
     cancelledCounts: (sessionIds) => fetchCancelledCounts(client as unknown as CancelledReader, sessionIds),
+    // Só a recuperação de instrutores usa: quem registrou cada check-in, sem dado de cliente.
+    checkins: (sessionIds) => fetchCheckins(client as unknown as CheckinReader, sessionIds),
+    staff: () => fetchHistoryInstructorOptions(client as unknown as AdminUsersReader),
   });
   return NextResponse.json(result.body, { status: result.status, headers: NO_STORE });
 }

@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from "react";
 import { AlertTriangle, ArrowLeft, CheckCircle2, ChevronRight, CircleAlert, ClipboardCheck, Clock3, Loader2, MapPin, X } from "lucide-react";
 
+import { BatchProgress, type BatchStage } from "@/components/admin/history/batch-progress";
 import { fieldErrorClass } from "@/components/admin/form-styles";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { NOT_HELD_REASON_LABELS, formatHistoryDuration, type HistoryRow } from "@/lib/admin/session-history";
@@ -21,17 +22,10 @@ import { cn } from "@/lib/utils";
 const PREVIEW_URL = "/api/admin/session-history/batch/preview";
 const APPLY_URL = "/api/admin/session-history/batch/apply";
 
-type Stage = "checking" | "saving" | "verifying";
-const STAGES: [Stage, string][] = [
-  ["checking", "Conferindo os dados atuais"],
-  ["saving", "Gravando o lote"],
-  ["verifying", "Relendo o resultado"],
-];
-
 type Phase =
   | { kind: "select" }
   | { kind: "review" }
-  | { kind: "running"; stage: Stage }
+  | { kind: "running"; stage: BatchStage }
   | { kind: "done"; items: BatchApplyItem[]; batchId: string | null; verified: boolean };
 
 const people = (n: number) => `${n.toLocaleString("pt-BR")} ${n === 1 ? "participante" : "participantes"}`;
@@ -169,27 +163,7 @@ export function BatchWorkbench({ rows, group, limit, returnPath }: { rows: Histo
 
   const heading = <div ref={top} tabIndex={-1} className="scroll-mt-24 outline-none" />;
 
-  if (phase.kind === "running") {
-    const current = STAGES.findIndex(([stage]) => stage === phase.stage);
-    return (
-      <section className="mt-6 rounded-3xl border border-ink/10 bg-white p-6 sm:p-8" data-batch-phase="running">
-        {heading}
-        <h2 className="text-lg font-semibold text-ink">Validando {experiences(ready.length)}</h2>
-        <p className="mt-1 text-sm text-ink/55">Não feche esta página. O lote é gravado inteiro ou não é gravado.</p>
-        <div className="mt-5 h-2 overflow-hidden rounded-full bg-mist" role="progressbar" aria-label="Progresso do lote" aria-valuemin={0} aria-valuemax={STAGES.length} aria-valuenow={current} aria-valuetext={STAGES[current][1]}>
-          <div className="h-full rounded-full bg-lake transition-all duration-500" style={{ width: `${((current + 0.5) / STAGES.length) * 100}%` }} />
-        </div>
-        <ol className="mt-5 space-y-3 text-sm" aria-live="polite">
-          {STAGES.map(([stage, label], index) => (
-            <li key={stage} className={cn("flex items-center gap-2", index > current ? "text-ink/40" : "text-ink", index === current && "font-semibold")} aria-current={index === current ? "step" : undefined}>
-              {index < current ? <CheckCircle2 className="size-4 text-emerald-700" aria-hidden /> : index === current ? <Loader2 className="size-4 animate-spin text-lake" aria-hidden /> : <span className="size-4 rounded-full border border-ink/20" aria-hidden />}
-              {label}
-            </li>
-          ))}
-        </ol>
-      </section>
-    );
-  }
+  if (phase.kind === "running") return <BatchProgress title={`Validando ${experiences(ready.length)}`} stage={phase.stage}>{heading}</BatchProgress>;
 
   if (phase.kind === "done") {
     const held = phase.items.filter((item) => item.outcome === "HELD").length;
