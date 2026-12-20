@@ -1,5 +1,20 @@
 # Changelog
 
+## Histórico de Experiências — validação em lote (F4-A)
+
+- **Sem migration e sem mudança em funções SQL**: usa a RPC de lote da F1.
+- Nova página `/admin/historico/validar-lote`, só para ADMIN, com filtros de
+  período, base, experiência e situação. Por padrão mostra todo o histórico.
+- Três grupos pendentes (com presença, sem reservas confirmadas e reservas sem
+  presença) e as já validadas, identificadas e fora do lote.
+- Nada começa marcado e nada é gravado sem conferência e confirmação.
+- Reservas confirmadas sem presença registrada são validadas uma a uma.
+- Avisos de reservas transferidas, em Stand-by, aguardando reagendamento e
+  canceladas antes da confirmação.
+- Lote tudo ou nada, com progresso por etapa, releitura e resumo.
+- Atrás de `SESSION_HISTORY_BATCH_ENABLED`, desligada por padrão. Limite de 5
+  experiências por lote até `SESSION_HISTORY_BATCH_MAX_SIZE` dizer outra coisa.
+
 ## Histórico de Experiências — detalhamento e gestão (F3)
 
 - **Sem migration e sem mudança em funções SQL**: usa só as RPCs da F1.
