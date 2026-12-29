@@ -1,28 +1,25 @@
 import type { PublicExperience } from "./experience.ts";
 
 /**
- * Textos das remadas do Lago Norte com dois formatos (dezembro/2026).
+ * Textos das remadas do Lago Norte (Nascer do Sol e Sunset).
  *
- * O conteúdo editorial dessas páginas mora no banco e foi escrito quando toda
- * remada durava 1h30, custava R$ 70 e saía às 6h (Nascer do Sol), com
- * "capacidade padrão 28 pessoas". Esta revisão é de apresentação: não escreve
+ * O conteúdo editorial dessas páginas mora no banco e foi escrito com horários,
+ * dias e capacidade que já não valem (saída às 6h, "sextas-feiras e sábados",
+ * "capacidade padrão 28 pessoas"). Esta revisão é de apresentação: não escreve
  * no banco. Por isso cada troca só acontece quando o texto atual é **exatamente**
  * o antigo — um texto que a equipe já tenha reescrito pelo painel passa intacto.
  *
- * Os dados que mudam por formato (dias, horário, duração, valor, vagas) saem
- * das informações rápidas e passam a ser mostrados lado a lado no quadro
- * "Escolha o seu formato" (`components/experience-modalities.tsx`), sem
- * duplicar a mesma informação duas vezes na página.
+ * Desde janeiro/2027 as duas são vendidas em formato único: experiência de 1h30,
+ * R$ 70 por pessoa. As aulas de 1 hora durante a semana deixaram de ser
+ * oferecidas aqui. O texto não cita dias da semana: datas, horários, duração e
+ * valor de cada turma vêm da sessão, na grade de datas e no resumo da reserva.
  *
- * Atividades: a remada de 1 hora é curta, prática e contemplativa — sem
- * promessa de banho ou prainha. A experiência tradicional de 1h30 tem as
- * paradas previstas no roteiro, com possibilidade de banho quando fizer parte
- * do percurso. Fotos não são entrega garantida em nenhum formato: o item
- * "Fotos registradas pelos instrutores" sai de "O que está incluído" e a FAQ
- * ganha o texto aprovado (`PHOTO_NOTE`).
+ * Banho só como possibilidade, quando fizer parte do percurso. Fotos não são
+ * entrega garantida: o item "Fotos registradas pelos instrutores" sai de "O que
+ * está incluído" e a FAQ ganha o texto aprovado (`PHOTO_NOTE`).
  */
 
-/** Texto aprovado (19/11/2026): fotos possíveis nos dois formatos, nunca garantidas. */
+/** Texto aprovado (19/11/2026): fotos possíveis, nunca garantidas. */
 export const PHOTO_NOTE = "Durante a experiência, nossa equipe poderá realizar registros fotográficos para guardar momentos especiais da remada.";
 export const PHOTO_QUESTION = "Vocês fazem fotos durante a remada?";
 
@@ -45,30 +42,30 @@ const COPY: Record<string, ModalityCopy> = {
     texts: {
       "Sinta o despertar do Lago Paranoá.": "Comece o dia onde tudo desperta.",
       "Uma remada ao amanhecer para contemplar Brasília despertando, ouvir os sons da natureza e começar o dia com mais presença, energia e leveza.":
-        "Antes da cidade ganhar movimento, o Lago Paranoá revela uma de suas paisagens mais bonitas. Escolha a remada de 1 hora durante a semana ou a tradicional de 1h30 aos sábados.",
-      "Duração: 1h30": "Duração: 1h ou 1h30",
-      "Horário: 6h": "Horário: 5h30 ou 5h",
+        "Antes da cidade ganhar movimento, o Lago Paranoá revela uma de suas paisagens mais bonitas. Uma experiência de 1h30 para contemplar o amanhecer de dentro da canoa, sem precisar de experiência anterior.",
+      "Horário: 6h": "Horário: entre 5h e 5h30",
       "Veja Brasília despertar de dentro de uma canoa havaiana. Remada de 1h30 com banho no lago, fotos e acompanhamento completo.":
-        "Veja Brasília despertar de dentro de uma canoa havaiana: remadas de 1 hora durante a semana e a tradicional de 1h30 aos sábados, com instrução e acompanhamento completo.",
+        "Veja Brasília despertar de dentro de uma canoa havaiana: experiência de 1h30 no Lago Paranoá, com instrução e acompanhamento completo.",
       // Resumo (cards e reserva) e galeria.
       "Uma remada nas primeiras luzes do dia, com banho no lago e os sons da natureza ao redor.":
         "Uma remada nas primeiras luzes do dia, com os sons da natureza ao redor.",
+      // Texto aprovado em 28/12/2026 para o formato único de 1h30.
+      "A Remada do Nascer do Sol é um convite para começar o dia de uma forma diferente: dentro de uma canoa havaiana, sobre as águas tranquilas do Lago Paranoá e cercado pelos sons da natureza.":
+        "A Remada do Nascer do Sol é uma experiência de 1h30 no Lago Paranoá, ideal para começar o dia em contato com a natureza e contemplar o amanhecer de Brasília. O horário de saída pode variar entre 5h e 5h30, conforme a época do ano. Consulte as próximas datas disponíveis e escolha sua experiência.",
       "Durante a experiência, o grupo acompanha as primeiras luzes da manhã e faz pausas para banho no meio do lago e em uma prainha.":
-        "Durante a remada, o grupo acompanha as primeiras luzes da manhã. Na experiência tradicional de 1h30, aos sábados, há mais tempo para as paradas previstas no roteiro, com possibilidade de banho quando fizer parte do percurso.",
+        "Durante a remada, o grupo acompanha as primeiras luzes da manhã. O roteiro tem paradas previstas, com possibilidade de banho quando fizer parte do percurso.",
       "Banho no lago": "O amanhecer no lago",
       "Durante o percurso, fazemos pausas para banho no meio do lago e em uma prainha enquanto contemplamos as primeiras luzes do dia.":
-        "Contemplamos as primeiras luzes do dia de dentro da canoa. Na experiência de 1h30, há mais tempo para as paradas previstas no roteiro, com possibilidade de banho quando fizer parte do percurso.",
-      "Paradas para banho": "Paradas previstas no roteiro da experiência de 1h30",
-      "Roupa de banho": "Roupa de banho, se quiser entrar na água nas paradas da experiência de 1h30",
+        "Contemplamos as primeiras luzes do dia de dentro da canoa. O roteiro tem paradas previstas, com possibilidade de banho quando fizer parte do percurso.",
+      "Paradas para banho": "Paradas previstas no roteiro",
+      "Roupa de banho": "Roupa de banho, se quiser entrar na água nas paradas do roteiro",
       "Uma experiência ao amanhecer para contemplar o despertar de Brasília, mergulhar no Lago Paranoá e começar o dia com mais energia e leveza.":
         "Uma experiência ao amanhecer para contemplar o despertar de Brasília e começar o dia com mais energia e leveza.",
     },
     facts: [
-      { label: "Duração", from: "1h30", to: "1h ou 1h30, conforme o dia" },
-      { label: "Horário de saída", from: "6h", to: "5h30 ou 5h, conforme o dia" },
+      { label: "Horário de saída", from: "6h", to: "entre 5h e 5h30, conforme a época do ano e a data" },
       { label: "Chegada recomendada", from: "5h50", to: "10 minutos antes da sua turma" },
       { label: "Dias habituais", from: "sextas-feiras e sábados", to: null },
-      { label: "Valor", from: "R$ 70 por pessoa", to: null },
       { label: "Capacidade padrão", from: "28 pessoas", to: null },
     ],
     faq: {
@@ -80,7 +77,6 @@ const COPY: Record<string, ModalityCopy> = {
   },
   "remada-sunset": {
     texts: {
-      "Duração: 1h30": "Duração: 1h ou 1h30",
       "Uma experiência de 1h30 em ritmo tranquilo, com paradas prolongadas para banho, contemplação e registros fotográficos feitos pelos instrutores.":
         "Uma remada guiada em ritmo tranquilo, com instrutores em cada canoa do início ao fim.",
       // Resumo (cards e reserva) e galeria.
@@ -88,18 +84,16 @@ const COPY: Record<string, ModalityCopy> = {
         "Uma remada ao entardecer para contemplar as últimas luzes do dia no Lago Paranoá.",
       "Banho, contemplação e prainha": "O pôr do sol na água",
       "Durante o percurso, fazemos pausas prolongadas para banho e contemplação. A experiência termina em uma prainha, acompanhando as últimas luzes do pôr do sol antes do retorno à base.":
-        "Acompanhamos as últimas luzes do dia de dentro da canoa. Na experiência de 1h30, há mais tempo para as paradas previstas no roteiro, com possibilidade de banho quando fizer parte do percurso, antes do retorno à base.",
-      "Paradas para banho e contemplação": "Paradas previstas no roteiro da experiência de 1h30",
-      "Roupa de banho": "Roupa de banho, se quiser entrar na água nas paradas da experiência de 1h30",
+        "Acompanhamos as últimas luzes do dia de dentro da canoa. O roteiro tem paradas previstas, com possibilidade de banho quando fizer parte do percurso, antes do retorno à base.",
+      "Paradas para banho e contemplação": "Paradas previstas no roteiro",
+      "Roupa de banho": "Roupa de banho, se quiser entrar na água nas paradas do roteiro",
       "Uma experiência de 1h30 em canoa havaiana para contemplar o pôr do sol, aproveitar o Lago Paranoá e encerrar o dia em uma prainha, cercado pela natureza.":
         "Uma remada em canoa havaiana para contemplar o pôr do sol, aproveitar o Lago Paranoá e encerrar o dia cercado pela natureza.",
       "Contemple o pôr do sol de Brasília em uma canoa havaiana. Experiência de 1h30 com instrução, banho no lago, fotos e acompanhamento completo.":
-        "Contemple o pôr do sol de Brasília em uma canoa havaiana: remadas de 1 hora durante a semana e a tradicional de 1h30 aos domingos, com instrução e acompanhamento completo.",
+        "Contemple o pôr do sol de Brasília em uma canoa havaiana: experiência de 1h30 no Lago Paranoá, com instrução e acompanhamento completo.",
     },
     facts: [
-      { label: "Duração", from: "1h30", to: "1h ou 1h30, conforme o dia" },
       { label: "Dias habituais", from: "sextas-feiras e domingos", to: null },
-      { label: "Valor", from: "R$ 70 por pessoa", to: null },
       { label: "Capacidade padrão", from: "28 pessoas", to: null },
     ],
     faq: {},
