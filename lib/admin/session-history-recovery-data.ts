@@ -82,17 +82,22 @@ export async function previewRecovery(
 
 export type RecoveryApplied = { batchId: string; saved: number };
 
-/** Grava os vínculos, tudo ou nada. A origem de cada um é montada aqui, nunca no navegador. */
-export async function applyRecovery(rpc: HistoryRpc, actorUserId: string, items: RecoveryApplyItem[], checkins: CheckinMap, staff: HistoryInstructorOption[]): Promise<RecoveryApplied> {
-  const data = await callBatch(rpc, actorUserId, items.map((item) => {
-    const people = checkinPeople(checkins.get(item.sessionId), staff);
-    return {
-      sessionId: item.sessionId,
-      expectedRevision: item.expectedRevision,
-      reason: RECOVERY_REASON,
-      instructors: item.instructorIds.map((userId) => ({ userId, evidence: instructorEvidence(userId, people) })),
-    };
-  }), false) as { dryRun?: unknown; batchId?: unknown; items?: unknown } | null;
+export type RecoveryOrigin = { reason: string; evidence: (sessionId: string, userId: string) => Record<string, unknown> };
+
+/** Origem da F4-B: quem registrou os check-ins. */
+export const checkinOrigin = (checkins: CheckinMap, staff: HistoryInstructorOption[]): RecoveryOrigin => ({
+  reason: RECOVERY_REASON,
+  evidence: (sessionId, userId) => instructorEvidence(userId, checkinPeople(checkins.get(sessionId), staff)),
+});
+
+/** Grava os vínculos, tudo ou nada. A origem de cada um é montada no servidor, nunca no navegador. */
+export async function applyRecovery(rpc: HistoryRpc, actorUserId: string, items: RecoveryApplyItem[], origin: RecoveryOrigin): Promise<RecoveryApplied> {
+  const data = await callBatch(rpc, actorUserId, items.map((item) => ({
+    sessionId: item.sessionId,
+    expectedRevision: item.expectedRevision,
+    reason: origin.reason,
+    instructors: item.instructorIds.map((userId) => ({ userId, evidence: origin.evidence(item.sessionId, userId) })),
+  })), false) as { dryRun?: unknown; batchId?: unknown; items?: unknown } | null;
   if (!data || data.dryRun !== false || typeof data.batchId !== "string" || !Array.isArray(data.items) || data.items.length !== items.length) {
     throw new HistoryRpcError("HISTORY_WRITE_RESPONSE_INVALID");
   }

@@ -1,4 +1,4 @@
-# Histórico de Experiências — fundação de banco (F1), painel (F2), detalhamento (F3), validação em lote (F4-A) e recuperação de instrutores (F4-B)
+# Histórico de Experiências — fundação de banco (F1), painel (F2), detalhamento (F3), validação em lote (F4-A), recuperação de instrutores por check-in (F4-B) e pela planilha (F4-C)
 
 Estado: **F1 aplicada em produção em 08/12/2026** (ver
 [Implantação da F1](#implantação-da-f1-08122026)). **F2** (listagem em
@@ -1196,7 +1196,7 @@ uma correção é feita na página da experiência, com motivo (F3).
 
 **Sem migration e sem mudança em funções SQL.** Usa a listagem e a RPC de lote
 de instrutores da F1 (`admin_session_instructors_batch`), com a origem
-`BACKFILL`, que a F1 já previa. A F4-C (planilha) não foi iniciada.
+`BACKFILL`, que a F1 já previa. A planilha é assunto da [F4-C](#f4-c).
 
 ### Flag e tamanho do lote
 
@@ -1266,3 +1266,75 @@ experiência, com motivo (F3); o registro anterior fica no histórico.
 - `tests/session-history-recovery-concurrency.test.ts` (PostgreSQL real,
   obrigatório no CI): lotes simultâneos, edição manual no meio do lote e lote de
   100 turmas.
+
+<a id="f4-c"></a>
+## Recuperação de instrutores pela planilha (F4-C)
+
+**Sem migration, sem mudança em funções SQL e sem conexão com o Google Drive.**
+O ADMIN exporta a aba "Aulas" da planilha de controle em CSV e escolhe o arquivo
+em `/admin/historico/recuperar-instrutores/planilha`. A gravação é a mesma da
+F4-B (origem `BACKFILL`, tudo ou nada).
+
+### Flag e tamanho do lote
+
+| Variável | Efeito | Padrão |
+| --- | --- | --- |
+| `SESSION_HISTORY_INSTRUCTOR_SHEET_ENABLED` | liga a tela, as rotas e o botão "Usar a planilha" | desligada |
+| `SESSION_HISTORY_INSTRUCTOR_SHEET_MAX_SIZE` | máximo de experiências por lote (1 a 100) | **5** |
+
+Exige a F4-B ligada. O limite é independente dos outros lotes.
+
+### Rotas (só ADMIN; 404 sem as flags)
+
+`POST /api/admin/session-history/instructor-sheet/{match,preview,apply}`: cruzar,
+conferir e gravar. Só `apply` grava. O servidor refaz a correspondência a cada
+chamada, com os dados atuais.
+
+### Privacidade
+
+O CSV é lido no navegador. Só vão para o servidor o número da linha, a data, o
+instrutor, o tipo e a quantidade. Nome de aluno, valores e observações não saem
+do computador. As linhas não são guardadas; recarregar a página pede o arquivo.
+
+### Leitura
+
+- Tipos: I = Imersão, S = Remada Sunset, N = Nascer do Sol, L = Lua Cheia,
+  RC = Rotas do Cápsula. A, AP, V, M, LIMP, % e SALDO são ignorados.
+- Linha sem tipo, com tipo desconhecido, sem quantidade ou com data inválida é
+  **incompleta**: fica fora e o número dela aparece na tela.
+- Data sem ano só vale se a coluna auxiliar "Chave dia+instrutor" confirmar o dia.
+- O nome precisa ser o nome completo de uma conta, ou um primeiro nome que só uma
+  conta tenha. Na dúvida, ninguém é escolhido.
+
+### Correspondência
+
+A planilha não tem horário nem base: a chave é **data + tipo**. O total do dia
+conta as turmas encerradas com reserva confirmada, inclusive as já vinculadas, e
+não conta as validadas como não realizadas.
+
+| Grupo | Critério | Na conferência |
+| --- | --- | --- |
+| Exata | todos com quantidade igual ao total do dia | vêm marcados como sugestão |
+| Parcial | alguém com quantidade menor, ou turmas do tipo nas duas bases | ninguém vem marcado |
+| Divergente | quantidade maior, pessoa sem conta ou desativada, ou instrutor que fez check-in e não está na planilha | ninguém vem marcado; o motivo aparece |
+| Sem linha | houve reserva, mas a planilha não tem o dia e tipo | não entra |
+
+Todas as experiências sem instrutor entram no cruzamento, com ou sem check-in, e
+as duas origens aparecem juntas. As que já têm instrutor não entram, com a mesma
+proteção da F4-B.
+
+### Origem e auditoria
+
+- Está na planilha: `kind = CSV`, com as linhas, a forma de correspondência e, se
+  houver, a nota do check-in.
+- Só fez check-in: evidência da F4-B (`CHECKIN_AUDIT`).
+- Nenhum dos dois: `kind = ADMIN_NOTE`.
+
+A auditoria registra um `SESSION_INSTRUCTOR_ADDED` por vínculo, com o motivo
+"Recuperação histórica pela planilha de controle de aulas" e o `batchId`.
+
+### Evidências
+
+- `tests/session-history-sheet.test.ts` (PGlite, RPCs reais).
+- `tests/session-history-sheet-concurrency.test.ts` (PostgreSQL real, obrigatório
+  no CI).

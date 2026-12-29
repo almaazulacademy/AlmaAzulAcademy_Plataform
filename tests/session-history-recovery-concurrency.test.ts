@@ -51,7 +51,7 @@ if (!database) {
   };
   const deps = (client: typeof a): RecoveryHandlerDeps => ({
     rpc: asPostgrest(client), actor: { userId: ADMIN, role: "ADMIN" }, env: ON,
-    checkins: async (ids) => new Map(ids.map((id) => [id, [{ userId: INSTRUCTOR, checkins: 1 }]])),
+    checkins: async (ids = []) => new Map(ids.map((id) => [id, [{ userId: INSTRUCTOR, checkins: 1 }]])),
     staff: async () => [{ userId: INSTRUCTOR, displayName: "Igor", isActive: true, role: "INSTRUCTOR" as const }],
   });
 

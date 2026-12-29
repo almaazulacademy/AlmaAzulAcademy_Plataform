@@ -5,7 +5,7 @@ export const RECOVERY_GROUP_TEXT: Record<RecoveryGroup, { label: string; descrip
   ONE: { label: "Um instrutor", description: "Um único instrutor registrou check-ins. Ele aparece como sugestão, mas pode não ter sido o único: confira e acrescente outros se precisar." },
   MANY: { label: "Vários instrutores", description: "Mais de um instrutor registrou check-ins. Não há sugestão marcada: escolha quem participou." },
   ADMIN_ONLY: { label: "Só administrador", description: "O check-in foi feito só por administrador. O nome aparece como informação auxiliar, não como sugestão: escolha quem foi o instrutor." },
-  NO_EVIDENCE: { label: "Sem evidência", description: "Nenhum check-in indica o instrutor. Ficam para a próxima etapa, com a planilha de controle de aulas." },
+  NO_EVIDENCE: { label: "Sem evidência", description: "Nenhum check-in indica o instrutor. Estes dependem da planilha de controle de aulas." },
   LINKED: { label: "Já com instrutor", description: "Não entram em lote: os vínculos existentes nunca são alterados aqui. Uma mudança é feita na página da experiência." },
 };
 

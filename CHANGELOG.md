@@ -1,5 +1,19 @@
 # Changelog
 
+## Histórico de Experiências — instrutores pela planilha de controle (F4-C)
+
+- **Sem migration, sem mudança em funções SQL e sem conexão com o Google Drive**:
+  o administrador escolhe o CSV da aba "Aulas".
+- Nova página `/admin/historico/recuperar-instrutores/planilha`, só para ADMIN,
+  que cruza a planilha com as experiências sem instrutor por data e tipo.
+- Só a correspondência exata vem como sugestão. Parcial e divergente mostram o
+  motivo e a escolha é manual.
+- Nomes de alunos e valores não saem do navegador.
+- Mesma prévia, confirmação, gravação e proteção de vínculos da F4-B, com a linha
+  da planilha registrada como origem.
+- Atrás de `SESSION_HISTORY_INSTRUCTOR_SHEET_ENABLED`, desligada por padrão, com
+  limite de 5 experiências por lote.
+
 ## Histórico de Experiências — recuperação de instrutores por check-in (F4-B)
 
 - **Sem migration e sem mudança em funções SQL**: usa a RPC de lote de
