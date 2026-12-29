@@ -7,24 +7,23 @@ import { BatchProgress, type BatchStage } from "@/components/admin/history/batch
 import { fieldErrorClass } from "@/components/admin/form-styles";
 import { Button, buttonVariants } from "@/components/ui/button";
 import { MAX_INSTRUCTORS, historyDetailHref, sendHistoryMutation, type EligibleInstructor } from "@/lib/admin/session-history-detail";
+import type { SheetEntry } from "@/lib/admin/session-history-sheet";
 import {
   RECOVERY_BLOCK_TEXT,
   RECOVERY_CHANGED,
-  isRecoverable,
   plural,
   recoverySavedState,
   type CheckinPerson,
   type RecoveryApplyItem,
-  type RecoveryGroup,
   type RecoveryPreviewItem,
   type RecoveryProblem,
-  type RecoveryRow,
 } from "@/lib/admin/session-history-recovery";
+import type { HistoryRow } from "@/lib/admin/session-history";
 import { formatSessionDate, formatSessionTime } from "@/lib/sessions/date-time";
 import { cn } from "@/lib/utils";
 
-const PREVIEW_URL = "/api/admin/session-history/instructor-recovery/preview";
-const APPLY_URL = "/api/admin/session-history/instructor-recovery/apply";
+const CHECKIN_API = "/api/admin/session-history/instructor-recovery";
+const SHEET_API = "/api/admin/session-history/instructor-sheet";
 
 type Phase =
   | { kind: "select" }
@@ -33,15 +32,21 @@ type Phase =
   | { kind: "done"; items: RecoveryApplyItem[]; batchId: string | null; verified: boolean };
 
 const experiences = (n: number) => plural(n, "experiência", "experiências");
-const origin = (person: CheckinPerson) => `check-in de ${plural(person.checkins, "reserva", "reservas")}`;
+const origin = (person: CheckinPerson) => [
+  person.sheet ? `planilha: ${plural(person.sheet.quantity, "turma", "turmas")} no dia (${person.sheet.rows.length === 1 ? "linha" : "linhas"} ${person.sheet.rows.join(", ")})` : "",
+  person.checkins > 0 ? `check-in de ${plural(person.checkins, "reserva", "reservas")}` : "",
+].filter(Boolean).join(" · ");
+/** Administrador na planilha foi lançado como instrutor; só o check-in não prova isso. */
+const onlyInformation = (person: CheckinPerson) => person.kind === "ADMIN" && !person.sheet;
 const situationLabel = (outcome: "HELD" | "NOT_HELD" | null) => (outcome === "HELD" ? "Realizada" : outcome === "NOT_HELD" ? "Não realizada" : "Situação ainda não validada");
 
-type Preview = { items: RecoveryPreviewItem[]; eligible: EligibleInstructor[] };
+type PreviewItem = Omit<RecoveryPreviewItem, "group">;
+type Preview = { items: PreviewItem[]; eligible: EligibleInstructor[] };
 
-async function fetchPreview(sessionIds: string[]): Promise<({ ok: true } & Preview) | { ok: false; message: string }> {
-  const result = await sendHistoryMutation(PREVIEW_URL, "POST", { sessionIds }, "items");
+async function fetchPreview(sessionIds: string[], sheet?: SheetEntry[]): Promise<({ ok: true } & Preview) | { ok: false; message: string }> {
+  const result = await sendHistoryMutation(`${sheet ? SHEET_API : CHECKIN_API}/preview`, "POST", { sessionIds, ...(sheet ? { entries: sheet } : {}) }, "items");
   if (result.kind === "ok" && Array.isArray(result.body.items) && Array.isArray(result.body.eligible)) {
-    return { ok: true, items: result.body.items as RecoveryPreviewItem[], eligible: result.body.eligible as EligibleInstructor[] };
+    return { ok: true, items: result.body.items as PreviewItem[], eligible: result.body.eligible as EligibleInstructor[] };
   }
   const message = result.kind === "refused" && typeof result.body.message === "string" ? result.body.message : "Não foi possível conferir as experiências agora. Tente novamente em instantes.";
   return { ok: false, message };
@@ -54,12 +59,17 @@ function PeopleSummary({ people }: { people: CheckinPerson[] }) {
     <span className="mt-2 block space-y-0.5 text-sm text-ink/75">
       {people.map((person) => (
         <span key={person.userId} className="block">
-          {person.kind === "INSTRUCTOR" ? <span className="font-semibold text-ink">{person.displayName}</span> : person.displayName}
-          <span className="text-ink/55"> · {origin(person)}{person.kind === "ADMIN" ? " (administrador, só informação)" : ""}</span>
+          {person.kind === "INSTRUCTOR" || person.sheet ? <span className="font-semibold text-ink">{person.displayName}</span> : person.displayName}
+          <span className="text-ink/55"> · {origin(person)}{onlyInformation(person) ? " (administrador, só informação)" : ""}</span>
         </span>
       ))}
     </span>
   );
+}
+
+function NotesList({ notes }: { notes?: string[] }) {
+  if (!notes?.length) return null;
+  return <span className="mt-2 block space-y-1 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">{notes.map((note) => <span key={note} className="block">{note}</span>)}</span>;
 }
 
 /**
@@ -67,9 +77,20 @@ function PeopleSummary({ people }: { people: CheckinPerson[] }) {
  * Nenhuma experiência começa marcada. Só o instrutor único vem sugerido, e
  * nada é gravado sem a confirmação.
  */
-export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: RecoveryRow[]; group: RecoveryGroup; limit: number; returnPath: string }) {
+export type WorkbenchRow = { row: HistoryRow; people: CheckinPerson[]; notes?: string[] };
+
+export function RecoveryWorkbench({ rows, selectable, limit, returnPath, sheet, onContinue }: {
+  rows: WorkbenchRow[];
+  /** O grupo pode entrar em um lote. */
+  selectable: boolean;
+  limit: number;
+  returnPath: string;
+  /** Linhas da planilha (F4-C). Ausente = recuperação por check-in (F4-B). */
+  sheet?: SheetEntry[];
+  onContinue?: () => void;
+}) {
   const [selected, setSelected] = useState<string[]>([]);
-  const [preview, setPreview] = useState<RecoveryPreviewItem[]>([]);
+  const [preview, setPreview] = useState<PreviewItem[]>([]);
   const [eligible, setEligible] = useState<EligibleInstructor[]>([]);
   const [choices, setChoices] = useState<Record<string, string[]>>({});
   const [added, setAdded] = useState<Record<string, string[]>>({});
@@ -80,8 +101,9 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
   const [phase, setPhase] = useState<Phase>({ kind: "select" });
   const top = useRef<HTMLDivElement>(null);
   const byId = new Map(rows.map((item) => [item.row.sessionId, item.row]));
-  const selectable = isRecoverable(group);
   const running = phase.kind === "running";
+  // Sair da página perde a planilha lida: o detalhe abre em outra aba.
+  const newTab = sheet ? { target: "_blank", rel: "noopener" } : {};
 
   // Voltar do detalhe pode devolver esta página congelada: relê tudo.
   useEffect(() => {
@@ -117,7 +139,7 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
     setLoading(true);
     setError("");
     setProblems([]);
-    const result = await fetchPreview(selected);
+    const result = await fetchPreview(selected, sheet);
     setLoading(false);
     if (!result.ok) return setError(result.message);
     showPreview(result);
@@ -158,7 +180,7 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
     setError("");
     setProblems([]);
     goTo({ kind: "running", stage: "checking" });
-    const before = await fetchPreview(ids);
+    const before = await fetchPreview(ids, sheet);
     if (!before.ok) {
       setError(`${before.message} Nada foi gravado.`);
       return goTo({ kind: "review" });
@@ -172,9 +194,9 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
     }
 
     setPhase({ kind: "running", stage: "saving" });
-    const result = await sendHistoryMutation(APPLY_URL, "POST", { confirmed: true, items }, "batchId");
+    const result = await sendHistoryMutation(`${sheet ? SHEET_API : CHECKIN_API}/apply`, "POST", { confirmed: true, items, ...(sheet ? { entries: sheet } : {}) }, "batchId");
     setPhase({ kind: "running", stage: "verifying" });
-    const after = await fetchPreview(ids);
+    const after = await fetchPreview(ids, sheet);
 
     if (result.kind === "refused") {
       setError(typeof result.body.message === "string" ? result.body.message : "Nada foi gravado.");
@@ -219,14 +241,14 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
                 <span className="min-w-0"><span className="font-semibold">{row.experienceTitle}</span> <span className="text-ink/55">· {formatSessionDate(row.startsAt)}, {formatSessionTime(row.startsAt)}</span></span>
                 <span className="flex items-center gap-3 text-ink/70">
                   {item.instructorIds.map((id) => names.get(id) ?? "Instrutor").join(", ")}
-                  <a href={historyDetailHref(item.sessionId, returnPath)} className="font-semibold text-lake hover:underline" aria-label={`Ver ${row.experienceTitle}, ${formatSessionDate(row.startsAt)}`}>Ver</a>
+                  <a href={historyDetailHref(item.sessionId, returnPath)} {...newTab} className="font-semibold text-lake hover:underline" aria-label={`Ver ${row.experienceTitle}, ${formatSessionDate(row.startsAt)}`}>Ver</a>
                 </span>
               </li>
             );
           })}
         </ul>
         {phase.batchId ? <p className="mt-3 break-all text-xs text-ink/45">Identificação do lote na auditoria: {phase.batchId}</p> : null}
-        <div className="mt-6 flex justify-end"><Button type="button" size="sm" onClick={() => window.location.reload()}>Continuar</Button></div>
+        <div className="mt-6 flex justify-end"><Button type="button" size="sm" onClick={() => (onContinue ? onContinue() : window.location.reload())}>Continuar</Button></div>
       </section>
     );
   }
@@ -238,7 +260,7 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
       <section className="mt-6" data-batch-phase="review" aria-labelledby="conferencia-dos-instrutores">
         {heading}
         <h2 id="conferencia-dos-instrutores" className="text-lg font-semibold text-ink">Confira antes de gravar</h2>
-        <p className="mt-1 flex max-w-2xl items-start gap-2 text-sm leading-6 text-ink/60"><Info className="mt-1 size-4 shrink-0 text-lake" aria-hidden />Quem fez o check-in pode não ter sido o único instrutor, nem necessariamente o instrutor. Marque todos os que participaram.</p>
+        <p className="mt-1 flex max-w-2xl items-start gap-2 text-sm leading-6 text-ink/60"><Info className="mt-1 size-4 shrink-0 text-lake" aria-hidden />{sheet ? "A planilha não tem horário nem base. Confira se cada pessoa esteve nesta turma e marque todos os que participaram." : "Quem fez o check-in pode não ter sido o único instrutor, nem necessariamente o instrutor. Marque todos os que participaram."}</p>
         {error ? <p className="mt-4 flex items-start gap-2 rounded-2xl border border-red-200 bg-red-50 p-4 text-sm text-red-900" role="alert"><CircleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />{error}</p> : null}
         <ol className="mt-4 space-y-3">
           {ordered.map((item) => {
@@ -267,17 +289,18 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
                 {item.block ? (
                   <p className="mt-3 rounded-xl bg-slate-100 p-3 text-sm text-slate-700">
                     <span className="font-semibold">Fora do lote.</span> {RECOVERY_BLOCK_TEXT[item.block]}{" "}
-                    {item.block === "NOT_FOUND" ? null : <a href={historyDetailHref(item.sessionId, returnPath)} className="font-semibold text-lake underline underline-offset-2">Abrir</a>}
+                    {item.block === "NOT_FOUND" ? null : <a href={historyDetailHref(item.sessionId, returnPath)} {...newTab} className="font-semibold text-lake underline underline-offset-2">Abrir</a>}
                   </p>
                 ) : (
                   <fieldset className="mt-4">
                     <legend className="text-xs font-medium text-ink/60">Instrutores desta experiência</legend>
                     {item.previouslyRemoved ? <p className="mt-2 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">Um administrador já removeu um instrutor desta experiência. Confira antes de vincular de novo.</p> : null}
+                    <NotesList notes={item.notes} />
                     <div className="mt-2 grid gap-2 sm:grid-cols-2">
                       {item.people.map((person) => line(
                         person.userId,
                         person.displayName,
-                        `${item.suggested.includes(person.userId) ? "Sugestão: " : ""}${origin(person)}${person.kind === "ADMIN" ? " (administrador, só informação)" : person.selectable ? "" : " (conta desativada, não pode ser vinculada)"}`,
+                        `${item.suggested.includes(person.userId) ? "Sugestão: " : ""}${origin(person)}${onlyInformation(person) ? " (administrador, só informação)" : person.selectable ? "" : " (conta desativada, não pode ser vinculada)"}`,
                         person.selectable,
                       ))}
                       {extra.map((id) => line(id, names.get(id) ?? "Instrutor", "Escolhido por você", true))}
@@ -335,7 +358,7 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
         </div>
       ) : null}
       <ul className="mt-3 space-y-3" aria-label="Experiências do grupo">
-        {rows.map(({ row, people }) => {
+        {rows.map(({ row, people, notes }) => {
           const checked = selected.includes(row.sessionId);
           const blocked = !checked && full;
           const content = (
@@ -347,7 +370,8 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
                 <span className="inline-flex items-center gap-1.5"><Users className="size-4 text-lake" aria-hidden />{plural(row.live.confirmedParticipants, "participante", "participantes")}, {row.live.presentParticipants} com presença</span>
                 <span>{situationLabel(row.outcome)}</span>
               </span>
-              {group === "LINKED" ? <span className="mt-2 block text-sm font-semibold text-ink">{row.instructors.map((item) => item.displayName).join(", ")}</span> : <PeopleSummary people={people} />}
+              {row.instructors.length > 0 ? <span className="mt-2 block text-sm font-semibold text-ink">{row.instructors.map((item) => item.displayName).join(", ")}</span> : <PeopleSummary people={people} />}
+              <NotesList notes={notes} />
             </span>
           );
           return (
@@ -360,7 +384,7 @@ export function RecoveryWorkbench({ rows, group, limit, returnPath }: { rows: Re
               ) : (
                 <div className="flex flex-col gap-3 p-5 sm:flex-row sm:items-center">
                   {content}
-                  <a href={historyDetailHref(row.sessionId, returnPath)} className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "shrink-0 self-start sm:self-center")} aria-label={`Ver ${row.experienceTitle}, ${formatSessionDate(row.startsAt)}`}>Ver detalhes<ChevronRight className="size-4" aria-hidden /></a>
+                  <a href={historyDetailHref(row.sessionId, returnPath)} {...newTab} className={cn(buttonVariants({ variant: "ghost", size: "sm" }), "shrink-0 self-start sm:self-center")} aria-label={`Ver ${row.experienceTitle}, ${formatSessionDate(row.startsAt)}`}>Ver detalhes<ChevronRight className="size-4" aria-hidden /></a>
                 </div>
               )}
             </li>

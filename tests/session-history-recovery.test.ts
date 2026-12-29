@@ -169,7 +169,7 @@ await rows(
 const calls: string[] = [];
 const sql = sqlRpc(db) as HistoryRpc;
 const rpc: HistoryRpc = (name, args) => { calls.push(name); return sql(name, args); };
-const checkins = async (ids: string[]) => {
+const checkins = async (ids: string[] = []) => {
   const map = new Map<string, { userId: string; checkins: number }[]>();
   for (const row of await rows(
     `select session_id::text as s, checked_in_by::text as u, count(*)::int as n from public.reservations

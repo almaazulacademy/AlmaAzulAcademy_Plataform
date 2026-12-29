@@ -51,6 +51,8 @@ export type CheckinPerson = {
   kind: "INSTRUCTOR" | "ADMIN" | "OTHER";
   selectable: boolean;
   checkins: number;
+  /** Só na recuperação pela planilha (F4-C): quantidade e linhas do dia e tipo. */
+  sheet?: { quantity: number; rows: number[] };
 };
 
 const KIND_ORDER = { INSTRUCTOR: 0, ADMIN: 1, OTHER: 2 };
@@ -171,6 +173,7 @@ export function parseRecoveryApplyBody(value: unknown, limit: number): Parsed<Re
 export const RECOVERY_BLOCK_TEXT = {
   ALREADY_LINKED: "Já tem instrutor. O lote não altera vínculos existentes; use a página da experiência.",
   NO_EVIDENCE: "Não tem registro de check-in que indique o instrutor.",
+  NO_SHEET_ROW: "Não tem linha correspondente na planilha.",
   NOT_FOUND: "Não foi encontrada.",
 } as const;
 export type RecoveryBlock = keyof typeof RECOVERY_BLOCK_TEXT;
@@ -188,6 +191,8 @@ export type RecoveryPreviewItem = {
   /** Os instrutores mudaram desde a revisão que o navegador conferiu. */
   conflict: boolean;
   block: RecoveryBlock | null;
+  /** Dúvidas e divergências da planilha (F4-C). */
+  notes?: string[];
 };
 
 type Json = Record<string, unknown>;
