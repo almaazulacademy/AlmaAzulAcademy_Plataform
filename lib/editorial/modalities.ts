@@ -9,17 +9,26 @@
  * pela duração e pelo preço: sem turma aberta naquele formato, o bloco avisa
  * que as datas abrem em breve em vez de prometer um horário sem reserva.
  *
+ * A Remada Sunset do Cápsula Bar não tem programação fixa: os dias e horários
+ * mudam conforme o mês. Por isso o texto dela é atemporal (`schedule: null`) e
+ * dias, horários e valor vêm só das turmas abertas.
+ *
  * Experiências sem formato de dia de semana (Imersão Paranoá, Rota Ermida
  * Ponte JK) não entram aqui e seguem com o quadro de turmas de sempre.
  */
 
+import type { ModalitySummary } from "../sessions/modality.ts";
+
 export type ExperienceModality = {
-  /** Rótulo curto: "Durante a semana", "Domingos". */
+  /** Rótulo curto: "Durante a semana", "Domingos", "Formato de 1 hora". */
   eyebrow: string;
   title: string;
   text: string;
-  /** Dias e horário da programação aprovada, como o cliente lê. */
-  schedule: string;
+  /**
+   * Dias e horário da programação aprovada, como o cliente lê. `null` quando a
+   * programação varia: o quadro leva às turmas abertas em vez de citar dias.
+   */
+  schedule: string | null;
   durationMinutes: number;
   priceCents: number;
 };
@@ -90,24 +99,40 @@ const MODALITIES: Record<string, ExperienceModalities> = {
     capacity: CAPSULA_BAR_CAPACITY,
     items: [
       {
-        eyebrow: "Durante a semana",
+        eyebrow: "Formato de 1 hora",
         title: WEEKDAY_TITLE,
         text: WEEKDAY_TEXT,
-        schedule: "Segunda a sexta, às 17h30",
+        schedule: null,
         durationMinutes: 60,
         priceCents: 6000,
       },
       {
-        eyebrow: "Fins de semana",
+        eyebrow: "Formato de 1h30",
         title: WEEKEND_TITLE,
         text: WEEKEND_TEXT,
-        schedule: "Sábados e domingos, às 17h",
+        schedule: null,
         durationMinutes: 90,
         priceCents: 7000,
       },
     ],
   },
 };
+
+/**
+ * O que as turmas abertas dizem de um formato: se há turma e por qual valor.
+ *
+ * Com programação fixa, o formato é duração + preço aprovados. Sem programação
+ * fixa (`schedule: null`), só a duração identifica o formato e os valores são os
+ * das próprias turmas; sem turma aberta, nenhum valor é informado.
+ */
+export function modalityAvailability(item: ExperienceModality, groups: readonly Pick<ModalitySummary, "durationMinutes" | "priceCents">[]) {
+  const sameDuration = groups.filter((group) => group.durationMinutes === item.durationMinutes);
+  if (item.schedule !== null) {
+    return { open: sameDuration.some((group) => group.priceCents === item.priceCents), pricesCents: [item.priceCents] };
+  }
+  const pricesCents = [...new Set(sameDuration.map((group) => group.priceCents))].sort((a, b) => a - b);
+  return { open: sameDuration.length > 0, pricesCents };
+}
 
 export function experienceModalities(slug: string): ExperienceModalities | null {
   return MODALITIES[slug] ?? null;

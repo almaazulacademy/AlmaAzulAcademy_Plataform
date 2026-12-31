@@ -1,32 +1,32 @@
 import Link from "next/link";
 import { CalendarDays, Clock3, Ticket, Users } from "lucide-react";
 
-import { HOLIDAY_NOTE, type ExperienceModalities } from "@/lib/editorial/modalities";
+import { HOLIDAY_NOTE, modalityAvailability, type ExperienceModalities } from "@/lib/editorial/modalities";
 import { readPublicSessions } from "@/lib/reservations/session-catalog";
-import { formatDurationLabel, summarizeModalities } from "@/lib/sessions/modality";
+import { formatDurationLabel, summarizeModalities, type ModalitySummary } from "@/lib/sessions/modality";
 
 function formatPrice(cents: number) {
-  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", maximumFractionDigits: 0 }).format(cents / 100);
+  return new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL", minimumFractionDigits: cents % 100 ? 2 : 0, maximumFractionDigits: cents % 100 ? 2 : 0 }).format(cents / 100);
 }
 
 /**
- * Os dois formatos da experiência, lado a lado: a remada de 1 hora durante a
- * semana e a tradicional de 1h30 no fim de semana.
+ * Os dois formatos da experiência, lado a lado: a remada de 1 hora e a
+ * tradicional de 1h30.
  *
  * Fica no lugar do quadro de turmas, logo depois do Hero. O texto e a
- * programação aprovada vêm de `lib/editorial/modalities.ts`; `openFormats`
- * diz quais formatos têm turma aberta de verdade (mesma duração e preço da
- * sessão). Um formato sem turma aberta continua explicado e convida a
- * acompanhar a agenda — sem prometer data de abertura nem levar a uma turma
- * inexistente.
+ * programação aprovada vêm de `lib/editorial/modalities.ts`; `openGroups`
+ * diz quais formatos têm turma aberta de verdade. Sem programação fixa, o
+ * quadro não cita dia nem horário e o valor é o das turmas abertas. Um formato
+ * sem turma aberta continua explicado e convida a acompanhar a agenda — sem
+ * prometer data de abertura nem levar a uma turma inexistente.
  */
 export function ExperienceModalitiesBoard({
   modalities,
-  openFormats,
+  openGroups,
 }: {
   modalities: ExperienceModalities;
-  /** Chaves `duração|preço` com pelo menos uma turma aberta. */
-  openFormats: ReadonlySet<string>;
+  /** Turmas abertas agrupadas por duração e preço. */
+  openGroups: readonly ModalitySummary[];
 }) {
   return (
     <section aria-label="Formatos da experiência" className="rounded-4xl border border-lake/20 bg-white p-4 shadow-soft sm:p-8">
@@ -42,7 +42,7 @@ export function ExperienceModalitiesBoard({
 
       <div className="mt-5 grid gap-3 sm:mt-6 sm:gap-4 md:grid-cols-2">
         {modalities.items.map((item) => {
-          const open = openFormats.has(`${item.durationMinutes}|${item.priceCents}`);
+          const { open, pricesCents } = modalityAvailability(item, openGroups);
           return (
             <article key={item.eyebrow} className="flex flex-col rounded-3xl border border-ink/10 bg-paper p-5 sm:p-7">
               <p className="text-xs font-semibold uppercase tracking-[0.16em] text-lake">{item.eyebrow}</p>
@@ -54,7 +54,11 @@ export function ExperienceModalitiesBoard({
                   <dt className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-ink/45">
                     <CalendarDays aria-hidden="true" className="size-3.5" /> Dias e horário
                   </dt>
-                  <dd className="mt-1 font-semibold text-forest">{item.schedule}</dd>
+                  <dd className="mt-1 font-semibold text-forest">
+                    {item.schedule ?? (open
+                      ? <Link href="#reservas" className="underline underline-offset-4 hover:text-lake">Veja as turmas disponíveis</Link>
+                      : "Conforme as próximas turmas")}
+                  </dd>
                 </div>
                 <div>
                   <dt className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-ink/45">
@@ -62,12 +66,14 @@ export function ExperienceModalitiesBoard({
                   </dt>
                   <dd className="mt-1 font-semibold">{formatDurationLabel(item.durationMinutes)}</dd>
                 </div>
-                <div>
-                  <dt className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-ink/45">
-                    <Ticket aria-hidden="true" className="size-3.5" /> Valor
-                  </dt>
-                  <dd className="mt-1 font-semibold">{formatPrice(item.priceCents)} por pessoa</dd>
-                </div>
+                {pricesCents.length ? (
+                  <div>
+                    <dt className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-ink/45">
+                      <Ticket aria-hidden="true" className="size-3.5" /> Valor
+                    </dt>
+                    <dd className="mt-1 font-semibold">{pricesCents.map(formatPrice).join(" ou ")} por pessoa</dd>
+                  </div>
+                ) : null}
                 <div className="col-span-2">
                   <dt className="flex items-center gap-2 text-xs font-semibold uppercase tracking-[0.14em] text-ink/45">
                     <Users aria-hidden="true" className="size-3.5" /> Vagas
@@ -95,10 +101,9 @@ export function ExperienceModalitiesBoard({
   );
 }
 
-/** Lê as turmas abertas só para saber quais formatos já têm data. */
+/** Lê as turmas abertas para saber quais formatos já têm data e por qual valor. */
 export async function ExperienceModalitiesSection({ experienceSlug, modalities }: { experienceSlug: string; modalities: ExperienceModalities }) {
   const result = await readPublicSessions(experienceSlug);
   const sessions = result.status === "READY" ? result.sessions : [];
-  const openFormats = new Set(summarizeModalities(sessions).map((group) => `${group.durationMinutes}|${group.priceCents}`));
-  return <ExperienceModalitiesBoard modalities={modalities} openFormats={openFormats} />;
+  return <ExperienceModalitiesBoard modalities={modalities} openGroups={summarizeModalities(sessions)} />;
 }
