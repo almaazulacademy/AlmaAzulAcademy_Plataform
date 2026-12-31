@@ -1,4 +1,4 @@
-# Histórico de Experiências — fundação de banco (F1), painel (F2) e detalhamento (F3)
+# Histórico de Experiências — fundação de banco (F1), painel (F2), detalhamento (F3), validação em lote (F4-A), recuperação de instrutores por check-in (F4-B) e pela planilha (F4-C)
 
 Estado: **F1 aplicada em produção em 08/12/2026** (ver
 [Implantação da F1](#implantação-da-f1-08122026)). **F2** (listagem em
@@ -683,7 +683,8 @@ novo. Medição com volume sintético em `tests/session-history-admin.test.ts`.
 **Sem migration e sem mudança em funções SQL.** A F3 usa só os contratos da F1:
 `admin_session_history_detail`, `admin_session_history_eligible_instructors`,
 `admin_session_instructors_set`, `admin_session_outcome_record` e
-`admin_session_notes_update`. As RPCs de lote não têm tela nem rota.
+`admin_session_notes_update`. As RPCs de lote não são usadas
+pela F3; a de situação ganhou tela na [F4-A](#f4-a).
 
 ### Flags
 
@@ -1111,3 +1112,229 @@ A regra comercial está certa e não mudou. Só as fixtures passaram a usar
 - reproduz a falha com a fixture antiga e mostra que a nova vence o cupom de fato;
 - confere as bordas da meia-noite em UTC e em Brasília;
 - garante que o arquivo não volte a usar `current_date`.
+
+<a id="f4-a"></a>
+## Validação em lote (F4-A)
+
+**Sem migration e sem mudança em funções SQL.** Usa a listagem da F1
+(`admin_session_history_list`) e a RPC de lote da F1
+(`admin_session_outcome_batch`). O lote de instrutores
+(`admin_session_instructors_batch`) é usado pela [F4-B](#f4-b).
+
+### Flag e tamanho do lote
+
+| Variável | Efeito | Padrão |
+| --- | --- | --- |
+| `SESSION_HISTORY_BATCH_ENABLED` | liga a tela, as rotas e o botão "Validar em lote" | desligada |
+| `SESSION_HISTORY_BATCH_MAX_SIZE` | máximo de experiências por lote (1 a 100) | **5** |
+
+A flag exige também as três da F2/F3 (listagem, detalhe e escrita). Um valor
+inválido de tamanho volta para 5: nunca aumenta o limite. O limite é conferido
+no servidor, não só na tela.
+
+### Rotas (só ADMIN; 404 sem as flags)
+
+| Método e rota | O que faz |
+| --- | --- |
+| `GET /admin/historico/validar-lote` | tela; todo o histórico por padrão |
+| `POST /api/admin/session-history/batch/preview` | números, avisos e sugestão; não grava |
+| `POST /api/admin/session-history/batch/apply` | grava o lote confirmado |
+
+### Grupos
+
+| Grupo | Critério | No lote |
+| --- | --- | --- |
+| Com presença | presentes > 0 | sugere "Realizada" |
+| Sem reservas confirmadas | nenhuma reserva confirmada | sugere "Não realizada", com motivo |
+| Reservas sem presença | reserva confirmada, nenhum presente | **não entra**: link para validar na página da experiência |
+| Já validadas | situação registrada | não entra; identificada com selo |
+
+O terceiro grupo inclui a turma em que só foram registradas ausências. Turmas
+canceladas no cadastro, em andamento ou futuras não aparecem.
+
+O motivo "Sem participantes" só vem preenchido quando nenhuma reserva saiu da
+turma. Se houve transferência, Stand-by ou cancelamento, o ADMIN escolhe.
+
+### Regras conferidas no servidor antes de gravar
+
+1. `confirmed: true` e só as chaves do contrato; a revisão esperada é sempre 0,
+   definida no servidor (o lote só faz a primeira validação).
+2. Um ensaio na RPC com as mesmas impressões digitais. Se algo mudou, ou se a
+   turma já foi validada: 409 com a lista das turmas.
+3. Só grava "Realizada" com presença e "Não realizada" sem reservas
+   confirmadas; o resto responde 422.
+4. A gravação repete a impressão digital. Uma mudança entre o ensaio e a
+   gravação faz a RPC recusar tudo (`BATCH_REJECTED`).
+
+O lote é **uma transação: grava tudo ou nada**. Por isso o progresso na tela
+mostra etapas (conferir, gravar, reler) e não uma contagem por turma. Se a
+resposta se perder, a tela relê o banco e diz o que aconteceu; nunca repete o
+pedido sozinha. O resumo final traz o `batchId`, o mesmo das fotografias e da
+auditoria.
+
+### Avisos
+
+Transferidas, Stand-by, aguardando reagendamento e participantes sem registro
+vêm da prévia da F1. As reservas canceladas são contadas à parte, lendo só o id
+da turma. Se essa contagem falhar, a prévia falha: o aviso não some em silêncio.
+
+### Desligar e reverter
+
+Apagar a flag e publicar de novo. As validações já gravadas continuam válidas;
+uma correção é feita na página da experiência, com motivo (F3).
+
+### Evidências
+
+- `tests/session-history-batch.test.ts`: regras, URL, grupos, avisos, permissões,
+  tudo ou nada, recusas e dados comerciais intactos (PGlite, RPCs reais).
+- `tests/session-history-batch-concurrency.test.ts` (PostgreSQL real,
+  obrigatório no CI): lotes simultâneos em ordem inversa, check-in aberto
+  durante o lote e lote de 100 turmas.
+
+<a id="f4-b"></a>
+## Recuperação de instrutores por check-in (F4-B)
+
+**Sem migration e sem mudança em funções SQL.** Usa a listagem e a RPC de lote
+de instrutores da F1 (`admin_session_instructors_batch`), com a origem
+`BACKFILL`, que a F1 já previa. A planilha é assunto da [F4-C](#f4-c).
+
+### Flag e tamanho do lote
+
+| Variável | Efeito | Padrão |
+| --- | --- | --- |
+| `SESSION_HISTORY_INSTRUCTOR_RECOVERY_ENABLED` | liga a tela, as rotas e o botão "Recuperar instrutores" | desligada |
+| `SESSION_HISTORY_INSTRUCTOR_RECOVERY_MAX_SIZE` | máximo de experiências por lote (1 a 100) | **5** |
+
+Exige as flags de listagem, detalhe e escrita. É independente da flag e do
+limite da F4-A.
+
+### Rotas (só ADMIN; 404 sem as flags)
+
+| Método e rota | O que faz |
+| --- | --- |
+| `GET /admin/historico/recuperar-instrutores` | tela; todo o histórico por padrão |
+| `POST /api/admin/session-history/instructor-recovery/preview` | evidências, sugestão e quem pode ser vinculado; não grava |
+| `POST /api/admin/session-history/instructor-recovery/apply` | grava os vínculos confirmados |
+
+### Evidência e grupos
+
+A evidência é quem registrou a presença (`reservations.checked_in_by`) das
+reservas confirmadas com pelo menos um presente. Só são lidos o id da turma e o
+id de quem registrou.
+
+| Grupo | Critério | Na conferência |
+| --- | --- | --- |
+| Um instrutor | um único INSTRUCTOR registrou check-ins | vem marcado como sugestão |
+| Vários instrutores | mais de um INSTRUCTOR | ninguém vem marcado |
+| Só administrador | só quem não é INSTRUCTOR | nome como informação; ninguém vem marcado |
+| Sem evidência | nenhum check-in | não entra; fica para a F4-C |
+| Já com instrutor | há vínculo ativo | não entra |
+
+Em qualquer grupo o ADMIN pode desmarcar, marcar vários e acrescentar outros
+instrutores ativos. O papel (principal ou auxiliar) não é definido aqui.
+Experiências ainda sem situação validada podem receber instrutores.
+
+### Regras conferidas no servidor antes de gravar
+
+1. `confirmed: true`, pelo menos um instrutor por turma, só chaves do contrato.
+2. Um ensaio da RPC com a lista **vazia**: o que ela "removeria" são os vínculos
+   ativos. Se houver algum, ou se a revisão mudou: 409 e nada é gravado.
+3. Turma sem evidência de check-in: 422.
+4. A gravação leva a mesma revisão. Um vínculo criado no meio faz a RPC recusar
+   o lote inteiro. Por isso o lote nunca altera nem remove um vínculo.
+
+### Origem e auditoria
+
+Cada vínculo guarda `source = BACKFILL`, o `batch_id` e a evidência, montada no
+servidor:
+
+- quem fez check-in: `kind = CHECKIN_AUDIT`, com o número de reservas e se foi
+  instrutor ou administrador;
+- quem o ADMIN acrescentou sem ter check-in: `kind = ADMIN_NOTE`.
+
+A auditoria registra um `SESSION_INSTRUCTOR_ADDED` por vínculo, com o ator, o
+motivo "Recuperação histórica por check-in", a origem e o `batchId`.
+
+### Desligar e corrigir
+
+Apagar a flag e publicar de novo. Um vínculo errado é corrigido na página da
+experiência, com motivo (F3); o registro anterior fica no histórico.
+
+### Evidências
+
+- `tests/session-history-recovery.test.ts` (PGlite, RPCs reais).
+- `tests/session-history-recovery-concurrency.test.ts` (PostgreSQL real,
+  obrigatório no CI): lotes simultâneos, edição manual no meio do lote e lote de
+  100 turmas.
+
+<a id="f4-c"></a>
+## Recuperação de instrutores pela planilha (F4-C)
+
+**Sem migration, sem mudança em funções SQL e sem conexão com o Google Drive.**
+O ADMIN exporta a aba "Aulas" da planilha de controle em CSV e escolhe o arquivo
+em `/admin/historico/recuperar-instrutores/planilha`. A gravação é a mesma da
+F4-B (origem `BACKFILL`, tudo ou nada).
+
+### Flag e tamanho do lote
+
+| Variável | Efeito | Padrão |
+| --- | --- | --- |
+| `SESSION_HISTORY_INSTRUCTOR_SHEET_ENABLED` | liga a tela, as rotas e o botão "Usar a planilha" | desligada |
+| `SESSION_HISTORY_INSTRUCTOR_SHEET_MAX_SIZE` | máximo de experiências por lote (1 a 100) | **5** |
+
+Exige a F4-B ligada. O limite é independente dos outros lotes.
+
+### Rotas (só ADMIN; 404 sem as flags)
+
+`POST /api/admin/session-history/instructor-sheet/{match,preview,apply}`: cruzar,
+conferir e gravar. Só `apply` grava. O servidor refaz a correspondência a cada
+chamada, com os dados atuais.
+
+### Privacidade
+
+O CSV é lido no navegador. Só vão para o servidor o número da linha, a data, o
+instrutor, o tipo e a quantidade. Nome de aluno, valores e observações não saem
+do computador. As linhas não são guardadas; recarregar a página pede o arquivo.
+
+### Leitura
+
+- Tipos: I = Imersão, S = Remada Sunset, N = Nascer do Sol, L = Lua Cheia,
+  RC = Rotas do Cápsula. A, AP, V, M, LIMP, % e SALDO são ignorados.
+- Linha sem tipo, com tipo desconhecido, sem quantidade ou com data inválida é
+  **incompleta**: fica fora e o número dela aparece na tela.
+- Data sem ano só vale se a coluna auxiliar "Chave dia+instrutor" confirmar o dia.
+- O nome precisa ser o nome completo de uma conta, ou um primeiro nome que só uma
+  conta tenha. Na dúvida, ninguém é escolhido.
+
+### Correspondência
+
+A planilha não tem horário nem base: a chave é **data + tipo**. O total do dia
+conta as turmas encerradas com reserva confirmada, inclusive as já vinculadas, e
+não conta as validadas como não realizadas.
+
+| Grupo | Critério | Na conferência |
+| --- | --- | --- |
+| Exata | todos com quantidade igual ao total do dia | vêm marcados como sugestão |
+| Parcial | alguém com quantidade menor, ou turmas do tipo nas duas bases | ninguém vem marcado |
+| Divergente | quantidade maior, pessoa sem conta ou desativada, ou instrutor que fez check-in e não está na planilha | ninguém vem marcado; o motivo aparece |
+| Sem linha | houve reserva, mas a planilha não tem o dia e tipo | não entra |
+
+Todas as experiências sem instrutor entram no cruzamento, com ou sem check-in, e
+as duas origens aparecem juntas. As que já têm instrutor não entram, com a mesma
+proteção da F4-B.
+
+### Origem e auditoria
+
+- Está na planilha: `kind = CSV`, com as linhas, a forma de correspondência e, se
+  houver, a nota do check-in.
+- Só fez check-in: evidência da F4-B (`CHECKIN_AUDIT`).
+- Nenhum dos dois: `kind = ADMIN_NOTE`.
+
+A auditoria registra um `SESSION_INSTRUCTOR_ADDED` por vínculo, com o motivo
+"Recuperação histórica pela planilha de controle de aulas" e o `batchId`.
+
+### Evidências
+
+- `tests/session-history-sheet.test.ts` (PGlite, RPCs reais).
+- `tests/session-history-sheet-concurrency.test.ts` (PostgreSQL real, obrigatório
+  no CI).

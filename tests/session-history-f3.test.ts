@@ -1109,7 +1109,12 @@ test("código: nenhum log nas peças da F3; dados de cliente só na página de d
   // O painel de validação recebe só sessão, números, evidências e registro (sem participantes).
   assert.match(source("app/admin/historico/[sessionId]/page.tsx"), /<OutcomePanel detail=\{\{ session: s, live, evidence: detail\.evidence, record: detail\.record, revisions: detail\.revisions \}\}/);
   // Nada de exportação, CRM ou disparo.
-  for (const file of F3_FILES) assert.doesNotMatch(source(file), /text\/csv|\.csv|sendMessage|api\.whatsapp\.com|graph\.facebook/, file);
+  // A F4-C só lê o CSV escolhido pelo ADMIN: continua proibida de gerar arquivo.
+  const reader = "components/admin/history/sheet-recovery.tsx";
+  for (const file of F3_FILES) {
+    if (file !== reader) assert.doesNotMatch(source(file), /text\/csv|\.csv/, file);
+    assert.doesNotMatch(source(file), /sendMessage|api\.whatsapp\.com|graph\.facebook|createObjectURL|new Blob|\bdownload=/, file);
+  }
 });
 
 test("código: .env.example documenta as duas flags novas, comentadas (desligadas)", () => {

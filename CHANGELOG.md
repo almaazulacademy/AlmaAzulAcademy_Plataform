@@ -1,5 +1,49 @@
 # Changelog
 
+## Histórico de Experiências — instrutores pela planilha de controle (F4-C)
+
+- **Sem migration, sem mudança em funções SQL e sem conexão com o Google Drive**:
+  o administrador escolhe o CSV da aba "Aulas".
+- Nova página `/admin/historico/recuperar-instrutores/planilha`, só para ADMIN,
+  que cruza a planilha com as experiências sem instrutor por data e tipo.
+- Só a correspondência exata vem como sugestão. Parcial e divergente mostram o
+  motivo e a escolha é manual.
+- Nomes de alunos e valores não saem do navegador.
+- Mesma prévia, confirmação, gravação e proteção de vínculos da F4-B, com a linha
+  da planilha registrada como origem.
+- Atrás de `SESSION_HISTORY_INSTRUCTOR_SHEET_ENABLED`, desligada por padrão, com
+  limite de 5 experiências por lote.
+
+## Histórico de Experiências — recuperação de instrutores por check-in (F4-B)
+
+- **Sem migration e sem mudança em funções SQL**: usa a RPC de lote de
+  instrutores da F1, com a origem `BACKFILL`.
+- Nova página `/admin/historico/recuperar-instrutores`, só para ADMIN, com
+  filtros de período, base, experiência e instrutor.
+- Só o instrutor único vem como sugestão. Com vários, a escolha é manual; check-in
+  feito só por administrador aparece como informação.
+- Vários instrutores por experiência, com a origem de cada um à vista.
+- Experiências que já têm instrutor não entram: nenhum vínculo é alterado ou
+  removido pelo lote.
+- Origem, evidência e lote gravados em cada vínculo e na auditoria.
+- Atrás de `SESSION_HISTORY_INSTRUCTOR_RECOVERY_ENABLED`, desligada por padrão,
+  com limite de 5 experiências por lote.
+
+## Histórico de Experiências — validação em lote (F4-A)
+
+- **Sem migration e sem mudança em funções SQL**: usa a RPC de lote da F1.
+- Nova página `/admin/historico/validar-lote`, só para ADMIN, com filtros de
+  período, base, experiência e situação. Por padrão mostra todo o histórico.
+- Três grupos pendentes (com presença, sem reservas confirmadas e reservas sem
+  presença) e as já validadas, identificadas e fora do lote.
+- Nada começa marcado e nada é gravado sem conferência e confirmação.
+- Reservas confirmadas sem presença registrada são validadas uma a uma.
+- Avisos de reservas transferidas, em Stand-by, aguardando reagendamento e
+  canceladas antes da confirmação.
+- Lote tudo ou nada, com progresso por etapa, releitura e resumo.
+- Atrás de `SESSION_HISTORY_BATCH_ENABLED`, desligada por padrão. Limite de 5
+  experiências por lote até `SESSION_HISTORY_BATCH_MAX_SIZE` dizer outra coisa.
+
 ## Histórico de Experiências — detalhamento e gestão (F3)
 
 - **Sem migration e sem mudança em funções SQL**: usa só as RPCs da F1.
