@@ -1,6 +1,6 @@
 /**
- * Formatos das remadas regulares (dezembro/2026): 1 hora durante a semana,
- * 1h30 no fim de semana e em feriados.
+ * Duração e valor das remadas: o Cápsula Bar tem formatos de 1 hora e de 1h30;
+ * no Lago Norte, desde janeiro/2027, a experiência é única, de 1h30.
  *
  * O site nunca deduz preço nem duração do dia da semana: lê os dois da sessão.
  * Estes testes cobrem a apresentação — o rótulo da duração, os feriados de
@@ -18,7 +18,6 @@ import { applyModalityCopy, PHOTO_NOTE, PHOTO_QUESTION } from "../lib/editorial/
 import {
   CAPSULA_BAR_CAPACITY,
   experienceModalities,
-  LAGO_NORTE_CAPACITY,
   modalityAvailability,
   WEEKDAY_TEXT,
   WEEKDAY_TITLE,
@@ -162,25 +161,16 @@ test("sessão com preço ou duração especial forma um grupo próprio e mostra 
   assert.equal(formatExperienceDuration(75), "1h15 de experiência");
 });
 
-test("formatos aprovados: 60 min/R$ 60 e 90 min/R$ 70; Lago Norte 24 vagas, Cápsula Bar 12", () => {
-  assert.equal(LAGO_NORTE_CAPACITY, 24);
+test("dois formatos só na Sunset do Cápsula Bar; Lago Norte tem experiência única", () => {
   assert.equal(CAPSULA_BAR_CAPACITY, 12);
-  for (const [slug, capacity, weekdaySchedule, weekendSchedule] of [
-    ["remada-sunset", 24, "Segundas, quartas e sextas, às 17h30", "Domingos, às 17h"],
-    ["remada-nascer-do-sol", 24, "Segundas, quartas e sextas, às 5h30", "Sábados, às 5h"],
-    // Sem programação fixa: dias e horários vêm das turmas abertas.
-    ["remada-sunset-concha-acustica", 12, null, null],
-  ] as const) {
-    const config = experienceModalities(slug)!;
-    assert.equal(config.capacity, capacity, slug);
-    assert.deepEqual(config.items.map((item) => [item.durationMinutes, item.priceCents, item.schedule]), [
-      [60, 6000, weekdaySchedule],
-      [90, 7000, weekendSchedule],
-    ], slug);
+  const config = experienceModalities("remada-sunset-concha-acustica")!;
+  assert.equal(config.capacity, 12);
+  // Sem programação fixa: dias e horários vêm das turmas abertas.
+  assert.deepEqual(config.items.map((item) => [item.durationMinutes, item.priceCents, item.schedule]), [[60, 6000, null], [90, 7000, null]]);
+  // Formato único: a página usa o quadro de turmas, com os horários das sessões abertas.
+  for (const slug of ["remada-sunset", "remada-nascer-do-sol", "imersao-paranoa", "rota-ermida-ponte-jk"]) {
+    assert.equal(experienceModalities(slug), null, slug);
   }
-  // Experiências sem turma de dia de semana não ganham o formato de 1 hora.
-  assert.equal(experienceModalities("imersao-paranoa"), null);
-  assert.equal(experienceModalities("rota-ermida-ponte-jk"), null);
 });
 
 test("Sunset do Cápsula Bar: texto atemporal, sem dia nem horário fixo", () => {
@@ -215,8 +205,8 @@ test("Sunset do Cápsula Bar: valor e disponibilidade vêm das turmas de dezembr
   assert.deepEqual(modalityAvailability(long, changed), { open: false, pricesCents: [] });
 });
 
-test("Lago Norte: formato continua ligado à duração e ao preço aprovados", () => {
-  const [weekday] = experienceModalities("remada-sunset")!.items;
+test("formato com programação fixa fica ligado à duração e ao preço aprovados", () => {
+  const weekday = { ...experienceModalities("remada-sunset-concha-acustica")!.items[0], schedule: "Terças, às 17h30" };
   assert.deepEqual(modalityAvailability(weekday, [{ durationMinutes: 60, priceCents: 6000 }]), { open: true, pricesCents: [6000] });
   assert.deepEqual(modalityAvailability(weekday, [{ durationMinutes: 60, priceCents: 6500 }]), { open: false, pricesCents: [6000] });
   assert.deepEqual(modalityAvailability(weekday, []), { open: false, pricesCents: [6000] });
@@ -226,10 +216,10 @@ test("Nascer do Sol: some o 6h, a chegada às 5h50 e as 28 pessoas", () => {
   const editorial = migrationEditorial("202608040001_remada_nascer_do_sol.sql");
   const revised = refinePublicExperience({ ...imersaoParanoaFallback, slug: "remada-nascer-do-sol", editorial });
   const text = JSON.stringify(revised.editorial);
-  for (const stale of [/\b6h\b/, /5h50/, /28 pessoas/, /Capacidade padrão/, /sextas-feiras e sábados/, /Remada de 1h30/]) assert.doesNotMatch(text, stale);
+  for (const stale of [/\b6h\b/, /5h50/, /28 pessoas/, /Capacidade padrão/, /sextas-feiras e sábados/, /Remada de 1h30 com banho/]) assert.doesNotMatch(text, stale);
   assert.equal(revised.editorial.hero.title, "Comece o dia onde tudo desperta.");
-  assert.deepEqual(revised.editorial.hero.details, ["Duração: 1h ou 1h30", "Horário: 5h30 ou 5h", "Nível: iniciantes ao avançado"]);
-  assert.deepEqual(revised.editorial.quickFacts.map((fact) => fact.label), ["Duração", "Horário de saída", "Chegada recomendada", "Local", "Nível"]);
+  assert.deepEqual(revised.editorial.hero.details, ["Duração: 1h30", "Horário: entre 5h e 5h30", "Nível: iniciantes ao avançado"]);
+  assert.deepEqual(revised.editorial.quickFacts.map((fact) => fact.label), ["Duração", "Horário de saída", "Chegada recomendada", "Local", "Nível", "Valor"]);
   assert.match(revised.editorial.faq!.items.find((item) => item.question === "Que horas devo chegar?")!.answer, /10 minutos antes do horário da sua turma/);
   assert.equal(validateExperienceEditorial(revised.editorial, true).success, true);
   assert.deepEqual(refinePublicExperience(revised), revised, "aplicar de novo não muda nada");
@@ -239,10 +229,28 @@ test("Sunset do Lago Norte: título novo, sem 28 pessoas nem 'sextas-feiras e do
   const editorial = migrationEditorial("202608030003_remada_sunset.sql");
   const revised = refinePublicExperience({ ...imersaoParanoaFallback, slug: "remada-sunset", editorial });
   const text = JSON.stringify(revised.editorial);
-  for (const stale of [/28 pessoas/, /sextas-feiras e domingos/, /de 1h30 em/, /Experiência de 1h30/]) assert.doesNotMatch(text, stale);
+  for (const stale of [/28 pessoas/, /sextas-feiras e domingos/, /termina em uma prainha/]) assert.doesNotMatch(text, stale);
   assert.equal(revised.editorial.hero.title, "O melhor pôr do sol de Brasília, no seu ritmo.");
-  assert.equal(revised.editorial.quickFacts.find((fact) => fact.label === "Duração")?.value, "1h ou 1h30, conforme o dia");
+  assert.equal(revised.editorial.quickFacts.find((fact) => fact.label === "Duração")?.value, "1h30");
+  assert.equal(revised.editorial.quickFacts.find((fact) => fact.label === "Valor")?.value, "R$ 70 por pessoa");
   assert.equal(validateExperienceEditorial(revised.editorial, true).success, true);
+});
+
+test("Lago Norte: experiência única de 1h30 por R$ 70, sem aula de 1 hora nem dia fixo da semana", () => {
+  for (const [slug, file] of [["remada-nascer-do-sol", "202608040001_remada_nascer_do_sol.sql"], ["remada-sunset", "202608030003_remada_sunset.sql"]] as const) {
+    const revised = refinePublicExperience({ ...imersaoParanoaFallback, slug, editorial: migrationEditorial(file) });
+    const facts = Object.fromEntries(revised.editorial.quickFacts.map((fact) => [fact.label, fact.value]));
+    assert.deepEqual([facts["Duração"], facts.Valor], ["1h30", "R$ 70 por pessoa"], slug);
+    const text = [...pageTexts(revised), ...revised.editorial.hero.details, ...Object.values(facts), ...revised.editorial.faq!.items.map((item) => item.answer)].join("\n");
+    assert.doesNotMatch(text, /1 hora\b|1h ou|60 min|R\$ ?60|durante a semana|segundas|ter[çc]as|quartas|quintas|sextas|s[áa]bados?|domingos?/i, slug);
+    assert.match(text, /1h30/, slug);
+    assert.match(text, /experiência anterior|Não é necessário ter experiência/, slug);
+  }
+  const nascer = refinePublicExperience({ ...imersaoParanoaFallback, slug: "remada-nascer-do-sol", editorial: migrationEditorial("202608040001_remada_nascer_do_sol.sql") });
+  assert.equal(
+    nascer.editorial.about.paragraphs[0],
+    "A Remada do Nascer do Sol é uma experiência de 1h30 no Lago Paranoá, ideal para começar o dia em contato com a natureza e contemplar o amanhecer de Brasília. O horário de saída pode variar entre 5h e 5h30, conforme a época do ano. Consulte as próximas datas disponíveis e escolha sua experiência.",
+  );
 });
 
 test("texto já reescrito pela equipe no painel passa intacto", () => {
@@ -292,15 +300,13 @@ test("formato de 1 hora não promete banho, prainha nem fotos; o de 1h30 mantém
   assert.equal(WEEKEND_TITLE, "Mais tempo para viver o lago");
   assert.doesNotMatch(WEEKDAY_TEXT, /banho|prainha|foto/i);
   assert.match(WEEKEND_TEXT, /paradas previstas no roteiro/);
-  for (const slug of ["remada-sunset", "remada-nascer-do-sol", "remada-sunset-concha-acustica"]) {
-    const [weekday, weekend] = experienceModalities(slug)!.items;
-    assert.deepEqual([weekday.title, weekday.text, weekend.title, weekend.text], [WEEKDAY_TITLE, WEEKDAY_TEXT, WEEKEND_TITLE, WEEKEND_TEXT], slug);
-  }
+  const [short, long] = experienceModalities("remada-sunset-concha-acustica")!.items;
+  assert.deepEqual([short.title, short.text, long.title, long.text], [WEEKDAY_TITLE, WEEKDAY_TEXT, WEEKEND_TITLE, WEEKEND_TEXT]);
 });
 
-/** Frases que prometem banho, prainha ou fotos sem dizer que são da experiência de 1h30. */
+/** Frases que prometem banho, prainha ou fotos sem ligar às paradas do roteiro. */
 function unscopedActivityPromises(texts: string[]) {
-  return texts.filter((text) => /banho|prainha|foto/i.test(text) && !/1h30/.test(text));
+  return texts.filter((text) => /banho|prainha|foto/i.test(text) && !/paradas (previstas|do roteiro)/.test(text));
 }
 
 function pageTexts(editorial: ReturnType<typeof refinePublicExperience>) {
@@ -319,7 +325,7 @@ function pageTexts(editorial: ReturnType<typeof refinePublicExperience>) {
   ];
 }
 
-test("Lago Norte: banho, prainha e fotos só aparecem associados à experiência de 1h30", () => {
+test("Lago Norte: banho, prainha e fotos só aparecem associados às paradas do roteiro", () => {
   const nascer = refinePublicExperience({
     ...imersaoParanoaFallback,
     slug: "remada-nascer-do-sol",
@@ -328,7 +334,7 @@ test("Lago Norte: banho, prainha e fotos só aparecem associados à experiência
   });
   assert.deepEqual(unscopedActivityPromises(pageTexts(nascer)), []);
   assert.equal(nascer.summary, "Uma remada nas primeiras luzes do dia, com os sons da natureza ao redor.");
-  assert.ok(nascer.editorial.included!.items.some((item) => item.title === "Paradas previstas no roteiro da experiência de 1h30"));
+  assert.ok(nascer.editorial.included!.items.some((item) => item.title === "Paradas previstas no roteiro"));
 
   const sunsetEditorial = migrationEditorial("202608030003_remada_sunset.sql");
   // Textos como estão hoje em produção (revisados pelo painel depois da migration).
@@ -402,7 +408,7 @@ test("1h30: paradas do roteiro com banho só como possibilidade", () => {
   const sunset = refinePublicExperience({ ...imersaoParanoaFallback, slug: "remada-sunset", editorial: migrationEditorial("202608030003_remada_sunset.sql") });
   const nascer = refinePublicExperience({ ...imersaoParanoaFallback, slug: "remada-nascer-do-sol", editorial: migrationEditorial("202608040001_remada_nascer_do_sol.sql") });
   for (const text of [...pageTexts(sunset), ...pageTexts(nascer)].filter((item) => /banho/i.test(item))) {
-    assert.match(text, /1h30/, text);
+    assert.match(text, /possibilidade de banho|se quiser entrar na água/, text);
     assert.doesNotMatch(text, /inclui pausas para banho|termina em uma prainha/, text);
   }
 });

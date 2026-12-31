@@ -1,9 +1,8 @@
 /**
- * Modalidades aprovadas das remadas regulares (programação de dezembro/2026).
+ * Formatos das remadas vendidas em mais de uma duração (desde dezembro/2026).
  *
- * Durante a semana: 1 hora, R$ 60. Fins de semana e feriados: a experiência
- * tradicional de 1h30, R$ 70. Este arquivo guarda só o **texto** que apresenta
- * cada formato na página da experiência. Preço, duração, horário e vagas de
+ * Formato curto de 1 hora e experiência tradicional de 1h30. Este arquivo
+ * guarda só o **texto** que apresenta cada formato na página da experiência. Preço, duração, horário e vagas de
  * cada turma continuam vindo da sessão no banco — na grade de datas, no resumo
  * da reserva e no checkout. Por isso cada modalidade é ligada às turmas reais
  * pela duração e pelo preço: sem turma aberta naquele formato, o bloco avisa
@@ -13,8 +12,10 @@
  * mudam conforme o mês. Por isso o texto dela é atemporal (`schedule: null`) e
  * dias, horários e valor vêm só das turmas abertas.
  *
- * Experiências sem formato de dia de semana (Imersão Paranoá, Rota Ermida
- * Ponte JK) não entram aqui e seguem com o quadro de turmas de sempre.
+ * Experiências de formato único (Imersão Paranoá, Rota Ermida Ponte JK e, desde
+ * janeiro/2027, a Remada Sunset e a Remada do Nascer do Sol do Lago Norte) não
+ * entram aqui e seguem com o quadro de turmas de sempre, que lê os horários das
+ * sessões abertas.
  */
 
 import type { ModalitySummary } from "../sessions/modality.ts";
@@ -34,12 +35,11 @@ export type ExperienceModality = {
 };
 
 export type ExperienceModalities = {
-  /** Vagas por turma na base: Lago Norte 24, Cápsula Bar 12. */
+  /** Vagas por turma na base (Cápsula Bar: 12). */
   capacity: number;
   items: [ExperienceModality, ExperienceModality];
 };
 
-export const LAGO_NORTE_CAPACITY = 24;
 export const CAPSULA_BAR_CAPACITY = 12;
 
 /** Remada de 1 hora: curta, prática e contemplativa — sem prometer banho ou prainha. */
@@ -53,48 +53,6 @@ export const WEEKEND_TEXT = "Para aproveitar o lago, contemplar a paisagem e viv
 export const HOLIDAY_NOTE = "Em feriados, vale a configuração de cada turma, informada na agenda e no resumo da reserva.";
 
 const MODALITIES: Record<string, ExperienceModalities> = {
-  "remada-sunset": {
-    capacity: LAGO_NORTE_CAPACITY,
-    items: [
-      {
-        eyebrow: "Durante a semana",
-        title: WEEKDAY_TITLE,
-        text: WEEKDAY_TEXT,
-        schedule: "Segundas, quartas e sextas, às 17h30",
-        durationMinutes: 60,
-        priceCents: 6000,
-      },
-      {
-        eyebrow: "Domingos",
-        title: WEEKEND_TITLE,
-        text: WEEKEND_TEXT,
-        schedule: "Domingos, às 17h",
-        durationMinutes: 90,
-        priceCents: 7000,
-      },
-    ],
-  },
-  "remada-nascer-do-sol": {
-    capacity: LAGO_NORTE_CAPACITY,
-    items: [
-      {
-        eyebrow: "Durante a semana",
-        title: WEEKDAY_TITLE,
-        text: WEEKDAY_TEXT,
-        schedule: "Segundas, quartas e sextas, às 5h30",
-        durationMinutes: 60,
-        priceCents: 6000,
-      },
-      {
-        eyebrow: "Sábados",
-        title: WEEKEND_TITLE,
-        text: WEEKEND_TEXT,
-        schedule: "Sábados, às 5h",
-        durationMinutes: 90,
-        priceCents: 7000,
-      },
-    ],
-  },
   "remada-sunset-concha-acustica": {
     capacity: CAPSULA_BAR_CAPACITY,
     items: [
