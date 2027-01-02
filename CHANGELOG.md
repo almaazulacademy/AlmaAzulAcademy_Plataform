@@ -1,5 +1,16 @@
 # Changelog
 
+## Histórico de Experiências — relatório dos instrutores (F5)
+
+- **Sem migration e só leitura**: usa as consultas da F1.
+- Nova página `/admin/historico/instrutores`, só para ADMIN: visão geral,
+  relatório individual, filtros, gráficos e três exportações em CSV.
+- Só as experiências validadas como realizadas entram nos totais, com os números
+  da fotografia da validação. Em conjunto conta uma vez no total geral.
+- O relatório fica "parcial" enquanto houver pendência no período.
+- Sem remuneração, valores ou dados de clientes.
+- Flag própria, desligada: `SESSION_HISTORY_INSTRUCTOR_REPORT_ENABLED`.
+
 ## Histórico de Experiências — instrutores pela planilha de controle (F4-C)
 
 - **Sem migration, sem mudança em funções SQL e sem conexão com o Google Drive**:

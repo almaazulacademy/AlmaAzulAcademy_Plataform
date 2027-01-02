@@ -1,5 +1,5 @@
 import { notFound } from "next/navigation";
-import { ChevronLeft, ChevronRight, Info, ListChecks, UserRoundSearch } from "lucide-react";
+import { BarChart3, ChevronLeft, ChevronRight, Info, ListChecks, UserRoundSearch } from "lucide-react";
 
 import { HistoryFilters } from "@/components/admin/history/history-filters";
 import { HistoryRefreshNotice } from "@/components/admin/history/history-refresh-notice";
@@ -28,6 +28,7 @@ import {
   type HistoryInstructorOption,
 } from "@/lib/admin/session-history";
 import { fetchHistoryInstructorOptions, fetchSessionHistoryPage, type AdminUsersReader, type HistoryRpc } from "@/lib/admin/session-history-data";
+import { INSTRUCTOR_REPORT_PATH, isInstructorReportEnabled } from "@/lib/admin/instructor-report";
 import { SESSION_HISTORY_BATCH_PATH, isSessionHistoryBatchEnabled } from "@/lib/admin/session-history-batch";
 import { SESSION_HISTORY_RECOVERY_PATH, isInstructorRecoveryEnabled } from "@/lib/admin/session-history-recovery";
 import type { AdminBase, AdminExperience } from "@/lib/admin/types";
@@ -146,14 +147,16 @@ export default async function AdminHistoryPage({ searchParams }: { searchParams:
   const canEditInstructors = isSessionHistoryWriteEnabled() && canWriteSessionHistory(context.profile.role);
   const canValidateBatch = isSessionHistoryBatchEnabled() && canWriteSessionHistory(context.profile.role);
   const canRecover = isInstructorRecoveryEnabled() && canWriteSessionHistory(context.profile.role);
+  const canReport = isInstructorReportEnabled() && canWriteSessionHistory(context.profile.role);
   const detailReturnPath = isSessionHistoryDetailEnabled() ? historyHref(filters, { page: filters.page }) : null;
 
   return (
     <div>
       <AdminPageHeader
         eyebrow="Operação" title={TITLE} description={DESCRIPTION}
-        action={canValidateBatch || canRecover ? (
+        action={canValidateBatch || canRecover || canReport ? (
           <div className="flex flex-wrap gap-2">
+            {canReport ? <a href={INSTRUCTOR_REPORT_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}><BarChart3 className="size-4" aria-hidden /> Relatório dos instrutores</a> : null}
             {canRecover ? <a href={SESSION_HISTORY_RECOVERY_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}><UserRoundSearch className="size-4" aria-hidden /> Recuperar instrutores</a> : null}
             {canValidateBatch ? <a href={SESSION_HISTORY_BATCH_PATH} className={buttonVariants({ variant: "outline", size: "sm" })}><ListChecks className="size-4" aria-hidden /> Validar em lote</a> : null}
           </div>

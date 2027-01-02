@@ -1,4 +1,4 @@
-# Histórico de Experiências — fundação de banco (F1), painel (F2), detalhamento (F3), validação em lote (F4-A), recuperação de instrutores por check-in (F4-B) e pela planilha (F4-C)
+# Histórico de Experiências — fundação de banco (F1), painel (F2), detalhamento (F3), validação em lote (F4-A), recuperação de instrutores por check-in (F4-B), pela planilha (F4-C) e relatório dos instrutores (F5)
 
 Estado: **F1 aplicada em produção em 08/12/2026** (ver
 [Implantação da F1](#implantação-da-f1-08122026)). **F2** (listagem em
@@ -1338,3 +1338,51 @@ A auditoria registra um `SESSION_INSTRUCTOR_ADDED` por vínculo, com o motivo
 - `tests/session-history-sheet.test.ts` (PGlite, RPCs reais).
 - `tests/session-history-sheet-concurrency.test.ts` (PostgreSQL real, obrigatório
   no CI).
+
+<a id="f5"></a>
+## F5 — Relatório dos instrutores
+
+`/admin/historico/instrutores`, só ADMIN e só leitura. Flag
+`SESSION_HISTORY_INSTRUCTOR_REPORT_ENABLED`, desligada por padrão; exige também o
+histórico e o detalhe ligados. Desligada, a página e a exportação respondem 404.
+Não precisa de migration. Para desligar, apague a variável e refaça o deploy.
+
+### Regras dos totais
+
+- Experiências, horas e participantes somam só as validadas como **realizadas**.
+  A validar, não realizadas e canceladas sem validação aparecem à parte.
+- Em conjunto, a experiência conta uma vez no total geral e uma vez para cada
+  instrutor. As linhas dos instrutores não devem ser somadas.
+- Horas vêm da duração cadastrada na turma, não do tempo medido.
+- Validadas usam a **fotografia vigente**. Se os dados mudaram depois, a tela
+  mostra os dois números e o total segue a fotografia. Sem validação, valem os
+  dados atuais.
+- Participante sem informação de presença tem coluna própria e nunca conta como
+  presente.
+- Os instrutores são os vínculos ativos de hoje, não os da data da validação.
+- O dia e o mês são os de Brasília.
+
+### Relatório parcial
+
+Fica parcial se o período ainda não terminou, se há experiência a validar (com ou
+sem reserva) ou se há realizada sem instrutor. A conta é sempre do período inteiro,
+mesmo com filtros. Canceladas sem validação aparecem, mas não impedem o estado
+"Sem pendências no site". Aulas regulares não fazem parte do relatório.
+
+### Exportação
+
+`GET /api/admin/instructor-report?arquivo=consolidado|individual|detalhado` com os
+filtros da página. Filtro inválido é recusado. UTF-8 com BOM, `;` e vírgula
+decimal; textos que pareceriam fórmula são neutralizados. O nome termina em
+`-parcial` quando há pendência. Não há dado de cliente nem valor em dinheiro.
+
+### Limites e futuro
+
+- Período de até 366 dias; até 2.000 experiências por leitura. Acima disso, a
+  página avisa e não exporta.
+- As contas usam `ReportActivity`, um formato neutro com `source`. Aulas regulares
+  poderão virar outra origem sem refazer os totais.
+
+### Evidências
+
+`tests/instructor-report.test.ts` (regras puras e RPCs reais em PGlite).
